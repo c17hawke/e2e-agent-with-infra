@@ -6,13 +6,13 @@ A multi-agent system built with **LangGraph 1.x** and **LangChain 1.x**:
 - **RAG agent**: an explicit LangGraph `StateGraph` that searches a **pgvector** (Postgres) knowledge base about *Nimbus Robotics*, a made-up company.
 - **Web agent**: a LangChain `create_agent` with the **Tavily** web-search tool.
 
-All models are served through **OpenRouter**. **uv** manages the project.
+Chat models run on **Groq**. Embeddings come from a local **sentence-transformers** model (`all-MiniLM-L6-v2`, 384 dimensions, CPU). **uv** manages the project.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    U[User] --> O["Orchestrator<br/>create_agent · OPENROUTER_MODEL_01"]
+    U[User] --> O["Orchestrator<br/>create_agent · GROQ_MODEL_01"]
     O -- ask_knowledge_base --> R
     O -- search_web --> W
     subgraph R["RAG agent (StateGraph) · MODEL_02"]
@@ -22,6 +22,7 @@ flowchart LR
         G -->|none| NF[not_found]
     end
     RT <--> PG[(Postgres + pgvector)]
+    RT -. embed query .-> E[all-MiniLM-L6-v2<br/>local]
     subgraph W["Web agent (create_agent) · MODEL_02"]
         T[tavily_search]
     end
@@ -34,12 +35,12 @@ flowchart LR
 ## Project layout
 
 ```
-docker-compose.yml        pgvector/pgvector:pg17 on localhost:5432
+docker-compose.yml        pgvector/pgvector:pg17 on localhost:5433
 data/*.md                 fictional Nimbus Robotics corpus (ingested into pgvector)
 langgraph.json            LangGraph Studio / `langgraph dev` entry point
 src/e2e_agent/
   config.py               env-var settings (reads .env)
-  llm.py                  OpenRouter chat model + embeddings factories
+  llm.py                  Groq chat model + local sentence-transformers embeddings
   vectorstore.py          PGVector store (collection: nimbus_docs)
   ingest.py               chunk + embed + load data/ into pgvector
   agents/rag_agent.py     RAG StateGraph
@@ -53,7 +54,7 @@ tests/test_smoke.py       offline tests with fake models (no keys / DB needed)
 
 > For the full guide (prerequisites, environment variables, database checks and troubleshooting), see **[docs/setup.md](docs/setup.md)**.
 
-Prerequisites: [uv](https://docs.astral.sh/uv/), Docker, an OpenRouter API key and a Tavily API key.
+Prerequisites: [uv](https://docs.astral.sh/uv/), Docker, a Groq API key and a Tavily API key.
 
 ```bash
 # 1. Install dependencies
@@ -73,12 +74,13 @@ uv run ingest
 
 | Variable | Purpose |
 |---|---|
-| `OPENROUTER_API_KEY` | OpenRouter key, used for every chat and embedding call |
-| `OPENROUTER_MODEL_01` | Orchestrator model |
-| `OPENROUTER_MODEL_02` | Sub-agent model (RAG + web) |
-| `OPENROUTER_EMB_MODEL` | Embedding model (`paraphrase-minilm-l6-v2` → 384-dim vectors) |
+| `GROQ_API_KEY` | Groq key, used for every chat call |
+| `GROQ_MODEL_01` | Orchestrator model (e.g. `openai/gpt-oss-120b`) |
+| `GROQ_MODEL_02` | Sub-agent model for RAG + web (e.g. `openai/gpt-oss-20b`) |
 | `TAVILY_API_KEY` | Tavily web search |
-| `DATABASE_URL` | SQLAlchemy/psycopg3 URL; defaults to the docker-compose database |
+| `DATABASE_URL` | SQLAlchemy/psycopg3 URL; defaults to the docker-compose database on port 5433 |
+
+The embedding model needs no key. It's set by `EMBEDDING_MODEL` in `src/e2e_agent/config.py` and downloaded from Hugging Face on first use (about 90 MB).
 
 ## Usage
 
@@ -125,6 +127,7 @@ To change the knowledge base, edit or add Markdown files in `data/` and re-run `
 
 ## Troubleshooting
 
-- **HTTP 402 from OpenRouter**: the account is out of credit. Chat models are capped at `max_tokens=2048` (see `llm.py`) so that OpenRouter doesn't reserve a model's full output window. If the 402 persists, add credits.
-- **Connection refused on 5432**: Docker isn't running, or `docker compose up -d` hasn't been run yet.
-- **Changing the embedding model**: the vector dimension changes with the model, so re-run `uv run ingest`. Ingest drops and recreates the collection.
+- **`password authentication failed for user "postgres"`**: another Postgres (often a native Windows install) owns port 5432. The container is published on **5433** for this reason; make sure `DATABASE_URL` in `.env` uses 5433.
+- **Connection refused on 5433**: Docker isn't running, or `docker compose up -d` hasn't been run yet.
+- **HTTP 429 from Groq**: you've hit the free-tier rate limit. Wait a minute or use a smaller model.
+- **Changing the embedding model**: vectors from different models aren't comparable, so re-run `uv run ingest`. Ingest drops and recreates the collection.

@@ -12,8 +12,10 @@ How to get the orchestrator, the RAG agent and the web agent running on your mac
 
 You also need two API keys:
 
-- **OpenRouter** (https://openrouter.ai/keys). Every chat model and the embedding model go through it, so the account needs credit.
+- **Groq** (https://console.groq.com/keys). All chat models run on it; the free tier works but is rate-limited.
 - **Tavily** (https://app.tavily.com). The web agent uses it for search; the free tier is enough.
+
+Embeddings need no key. They come from a local sentence-transformers model (`all-MiniLM-L6-v2`), which runs on CPU.
 
 ## 1. Install dependencies
 
@@ -23,7 +25,7 @@ From the project root:
 uv sync
 ```
 
-This creates `.venv/` and installs the exact versions pinned in `uv.lock`, including the dev tools (pytest, ruff). Always use uv, never pip:
+This creates `.venv/` and installs the exact versions pinned in `uv.lock`, including the dev tools (pytest, ruff). The first sync takes a few minutes because `sentence-transformers` pulls in PyTorch (CPU build). Always use uv, never pip:
 
 ```bash
 uv add <package>          # runtime dependency
@@ -41,12 +43,13 @@ Copy-Item .env.example .env       # PowerShell
 
 | Variable | Required | Description |
 |---|---|---|
-| `OPENROUTER_API_KEY` | yes | OpenRouter API key |
-| `OPENROUTER_MODEL_01` | yes | Model for the orchestrator |
-| `OPENROUTER_MODEL_02` | yes | Model for the RAG and web sub-agents |
-| `OPENROUTER_EMB_MODEL` | yes | Embedding model (default `sentence-transformers/paraphrase-minilm-l6-v2`, 384 dimensions) |
+| `GROQ_API_KEY` | yes | Groq API key |
+| `GROQ_MODEL_01` | yes | Model for the orchestrator (e.g. `openai/gpt-oss-120b`) |
+| `GROQ_MODEL_02` | yes | Model for the RAG and web sub-agents (e.g. `openai/gpt-oss-20b`) |
 | `TAVILY_API_KEY` | yes | Tavily API key |
-| `DATABASE_URL` | no | psycopg3 SQLAlchemy URL. Defaults to `postgresql+psycopg://postgres:postgres@localhost:5432/vectordb`, which matches `docker-compose.yml` |
+| `DATABASE_URL` | no | psycopg3 SQLAlchemy URL. Defaults to `postgresql+psycopg://postgres:postgres@localhost:5433/vectordb`, which matches `docker-compose.yml` |
+
+The embedding model isn't an environment variable. To change it, edit `EMBEDDING_MODEL` in `src/e2e_agent/config.py` and re-run ingest.
 
 `.env` is git-ignored, so never commit it. Variables already set in your shell take precedence over values in `.env`.
 
@@ -59,16 +62,13 @@ docker compose ps          # wait until the status shows "healthy"
 
 This runs the `pgvector/pgvector:pg17` image as the container `e2e-agent-pgvector`:
 
-- Port: `5432`
+- Host port: `5433` (the container's own port is 5432)
 - Database: `vectordb`
 - User and password: `postgres` / `postgres`
 
 Data persists in the `pgdata` Docker volume. You don't need to run any SQL by hand, because the app creates the `vector` extension and its tables on first use.
 
-If port 5432 is already taken on your machine:
-
-1. Change the host side of the port mapping in `docker-compose.yml`, for example to `"5433:5432"`.
-2. Set `DATABASE_URL` in `.env` to use the same port.
+The host port is 5433, not the usual 5432, because a natively installed Postgres often already listens on 5432. When that happens, connections reach the native server and fail with `password authentication failed`. If 5433 is also taken, change the host side of the mapping in `docker-compose.yml` and set the same port in `DATABASE_URL`.
 
 ## 4. Load the knowledge base
 
@@ -76,13 +76,14 @@ If port 5432 is already taken on your machine:
 uv run ingest
 ```
 
-This reads the made-up Nimbus Robotics documents in `data/*.md` and splits them into chunks. It then embeds the chunks through OpenRouter and stores them in the pgvector collection `nimbus_docs`. Expected output:
+This reads the made-up Nimbus Robotics documents in `data/*.md` and splits them into chunks. It then embeds the chunks locally with `all-MiniLM-L6-v2` and stores them in the pgvector collection `nimbus_docs`. On the first run the model is downloaded from Hugging Face (about 90 MB) and cached. Expected output:
 
 ```
-Ingested N chunks from 5 files: company_overview.md, engineering_handbook.md, faq.md, hr_policies.md, product_specs.md
+Collection not found          # first run only: there's no old collection to delete
+Ingested 22 chunks from 5 files: company_overview.md, engineering_handbook.md, faq.md, hr_policies.md, product_specs.md
 ```
 
-Re-running ingest drops and recreates the collection. Run it again whenever you edit `data/` or change `OPENROUTER_EMB_MODEL`.
+Re-running ingest drops and recreates the collection. Run it again whenever you edit `data/` or change `EMBEDDING_MODEL`.
 
 To check the rows in the database:
 
@@ -123,8 +124,10 @@ To check routing end to end, try these questions:
 | Symptom | Cause / fix |
 |---|---|
 | `ConfigError: Environment variable X is not set` | `.env` is missing the variable, or it still holds the `<...>` placeholder. |
-| `Connection refused` on port 5432 | Docker isn't running, or you haven't run `docker compose up -d`. On Windows, start Docker Desktop first. |
-| HTTP 402 from OpenRouter | The OpenRouter account is out of credit; add credit. Chat calls are already capped at `max_tokens=2048` in `src/e2e_agent/llm.py`. |
+| `password authentication failed for user "postgres"` | Another Postgres owns the port you're connecting to. Check that `DATABASE_URL` in `.env` uses 5433, the container's host port. |
+| `Connection refused` on port 5433 | Docker isn't running, or you haven't run `docker compose up -d`. On Windows, start Docker Desktop first. |
+| HTTP 429 from Groq | You've hit the free-tier rate limit. Wait a minute, or set `GROQ_MODEL_01` to a smaller model. |
+| `Warning: You are sending unauthenticated requests to the HF Hub` | Harmless. Set `HF_TOKEN` in your environment if you want faster model downloads. |
 | Dimension mismatch errors after changing the embedding model | Run `uv run ingest` again to rebuild the collection. |
 | The answer says "could not find information" for a Nimbus question | Check that ingest succeeded and the row count is above 0. |
 

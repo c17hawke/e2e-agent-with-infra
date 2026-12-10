@@ -15,9 +15,12 @@ from dotenv import load_dotenv
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR = PROJECT_ROOT / "data"
 
-OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 COLLECTION_NAME = "nimbus_docs"
-DEFAULT_DATABASE_URL = "postgresql+psycopg://postgres:postgres@localhost:5432/vectordb"
+DEFAULT_DATABASE_URL = "postgresql+psycopg://postgres:postgres@localhost:5433/vectordb"
+
+# Local sentence-transformers model (384-dim). Runs on CPU, downloaded once from Hugging Face.
+# Changing it changes the vector space: re-run `uv run ingest` afterwards.
+EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 
 # Loads variables from the project's .env into os.environ (never overrides existing env vars).
 load_dotenv(PROJECT_ROOT / ".env", override=False)
@@ -38,10 +41,9 @@ def _require(name: str) -> str:
 
 @dataclass(frozen=True)
 class Settings:
-    openrouter_api_key: str
+    groq_api_key: str
     orchestrator_model: str
     worker_model: str
-    embedding_model: str
     tavily_api_key: str
     database_url: str
 
@@ -49,10 +51,9 @@ class Settings:
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
     return Settings(
-        openrouter_api_key=_require("OPENROUTER_API_KEY"),
-        orchestrator_model=_require("OPENROUTER_MODEL_01"),
-        worker_model=_require("OPENROUTER_MODEL_02"),
-        embedding_model=_require("OPENROUTER_EMB_MODEL"),
+        groq_api_key=_require("GROQ_API_KEY"),
+        orchestrator_model=_require("GROQ_MODEL_01"),
+        worker_model=_require("GROQ_MODEL_02"),
         tavily_api_key=_require("TAVILY_API_KEY"),
         database_url=os.getenv("DATABASE_URL", "").strip() or DEFAULT_DATABASE_URL,
     )
