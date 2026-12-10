@@ -18,9 +18,9 @@ DATA_DIR = PROJECT_ROOT / "data"
 COLLECTION_NAME = "nimbus_docs"
 DEFAULT_DATABASE_URL = "postgresql+psycopg://postgres:postgres@localhost:5433/vectordb"
 
-# Local sentence-transformers model (384-dim). Runs on CPU, downloaded once from Hugging Face.
+# OpenAI embedding model (1536-dim), called over the API: no local model, no GPU/torch.
 # Changing it changes the vector space: re-run `uv run ingest` afterwards.
-EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
+EMBEDDING_MODEL = "text-embedding-3-small"
 
 # Loads variables from the project's .env into os.environ (never overrides existing env vars).
 load_dotenv(PROJECT_ROOT / ".env", override=False)
@@ -45,6 +45,7 @@ class Settings:
     orchestrator_model: str
     worker_model: str
     tavily_api_key: str
+    openai_api_key: str
     database_url: str
 
 
@@ -55,5 +56,6 @@ def get_settings() -> Settings:
         orchestrator_model=_require("GROQ_MODEL_01"),
         worker_model=_require("GROQ_MODEL_02"),
         tavily_api_key=_require("TAVILY_API_KEY"),
+        openai_api_key=_require("OPENAI_API_KEY"),
         database_url=os.getenv("DATABASE_URL", "").strip() or DEFAULT_DATABASE_URL,
     )

@@ -1,21 +1,17 @@
-"""Chat model (Groq) and embedding (local sentence-transformers) factories."""
+"""Chat model (Groq) and embedding (OpenAI text-embedding-3-small) factories."""
 
 from __future__ import annotations
 
-import os
 import re
 from functools import lru_cache
 from typing import Literal
 
 from langchain_groq import ChatGroq
-from langchain_huggingface import HuggingFaceEmbeddings
+from langchain_openai import OpenAIEmbeddings
 
 from e2e_agent.config import EMBEDDING_MODEL, get_settings
 
 _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL)
-
-# Windows without Developer Mode can't create symlinks in the HF cache; that's fine, just noisy.
-os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 
 
 def get_chat_model(role: Literal["orchestrator", "worker"] = "worker", **kwargs) -> ChatGroq:
@@ -36,11 +32,11 @@ def get_chat_model(role: Literal["orchestrator", "worker"] = "worker", **kwargs)
 
 
 @lru_cache(maxsize=1)
-def get_embeddings() -> HuggingFaceEmbeddings:
-    """Local sentence-transformers embeddings (cached: the model loads once per process)."""
-    return HuggingFaceEmbeddings(
-        model_name=EMBEDDING_MODEL,
-        encode_kwargs={"normalize_embeddings": True},
+def get_embeddings() -> OpenAIEmbeddings:
+    """OpenAI embeddings (cached: one client per process)."""
+    return OpenAIEmbeddings(
+        model=EMBEDDING_MODEL,
+        api_key=get_settings().openai_api_key,
     )
 
 
