@@ -1,72 +1,75 @@
 # High-level design
 
-Short, current-state view of the system. Details live in `docs/setup.md` and the code; sources are in `docs/reference.md`.
+Short, current-state view of the system. Details: `specs.md` (contracts), `setup.md` (running it), `risk.md`, `reference.md` (sources).
 
 ## System context
 
 ```mermaid
 flowchart LR
-    FE[Frontend] --> BE["FastAPI backend<br/>(planned, A2A client)"]
-    BE -- "A2A JSON-RPC + SSE" --> AS
-    EXT[Other A2A agents / clients] -- A2A --> AS
-    CLI["uv run chat"] --> O
-    subgraph AS["agent-service container :9999"]
+    FE[Frontend / curl] -- "HTTP + SSE" --> BE["backend<br/>FastAPI :8080 (host)"]
+    EXT[Other A2A agents] -. A2A .-> AG
+    BE -- "A2A JSON-RPC + SSE" --> AG
+    subgraph AG["agent-service :9999"]
         direction TB
-        EX["OrchestratorExecutor<br/>context_id = thread_id"] --> O["Orchestrator<br/>create_agent + InMemorySaver"]
+        EX["A2A executor<br/>contextId = thread_id"] --> O["Orchestrator<br/>create_agent + InMemorySaver"]
         O -- ask_knowledge_base --> R["RAG agent<br/>StateGraph"]
         O -- search_web --> W["Web agent<br/>create_agent"]
     end
-    R <--> PG[("pgvector container<br/>:5432 (host :5433)")]
-    R -. embeddings .-> EM["OpenAI<br/>text-embedding-3-small"]
+    R -- "MCP: search_knowledge_base" --> KM["knowledge-mcp<br/>FastMCP :8000"]
+    W -- "MCP: web_search" --> WM["web-search-mcp<br/>FastMCP :8000"]
+    KM <--> PG[("pgvector<br/>:5432")]
+    KM -. embeddings .-> OA[OpenAI<br/>text-embedding-3-small]
+    WM --> TV[Tavily]
     O --> GQ[Groq]
     R --> GQ
     W --> GQ
-    W --> TV[Tavily]
+    ING["ingest job<br/>(run once)"] --> KM
+    ING --> PG
 ```
 
-The backend box is not built yet. Everything else exists.
+The ingest job uses the knowledge-mcp image (it owns `data/` and the embeddings code).
 
-## Components
+## Services
 
-| Component | Where | Role |
+| Service | Folder | Role |
 |---|---|---|
-| Orchestrator | `agents/orchestrator.py` | Routes a question to the RAG or web sub-agent, writes the final answer, keeps per-thread memory |
-| RAG agent | `agents/rag_agent.py` | rewrite_query, retrieve, grade_documents, then generate or not_found |
-| Web agent | `agents/web_agent.py` | Tavily search through `create_agent` |
-| A2A executor | `a2a/executor.py` | One A2A request = one orchestrator run. Emits Task, WORKING (per tool call), answer artifact, COMPLETED or FAILED |
-| A2A server | `a2a/server.py` | Agent card at `/.well-known/agent-card.json`, JSON-RPC at `/a2a/jsonrpc/`, `/health` |
-| A2A client | `a2a/client.py` | `uv run a2a-client`; template for the backend |
-| Ingest | `ingest.py` | `data/*.md` into the pgvector collection `nimbus_docs` |
+| backend | `services/backend` | Chat API (`/chat`, `/chat/stream`). Speaks A2A to the agent; never imports LangGraph |
+| agent-service | `services/agent-service` | Orchestrator, RAG graph and web agent, served over A2A. Holds only the Groq key |
+| knowledge-mcp | `services/knowledge-mcp` | `search_knowledge_base` tool, embeddings, pgvector access, ingest |
+| web-search-mcp | `services/web-search-mcp` | `web_search` tool over Tavily |
+| pgvector | `services/pgvector` | Postgres 17 with the `vector` extension |
 
-## Request flow (A2A)
+## Request flow
 
 ```mermaid
 sequenceDiagram
-    participant C as Client / backend
-    participant S as agent-service
-    participant O as Orchestrator
-    participant T as Sub-agent (RAG or web)
-    C->>S: GET /.well-known/agent-card.json
-    C->>S: SendStreamingMessage (contextId)
-    S-->>C: Task, WORKING "Thinking..."
-    S->>O: astream(thread_id = contextId)
-    O->>T: tool call
-    S-->>C: WORKING "Calling <tool>"
-    T-->>O: answer + sources
-    O-->>S: final message
-    S-->>C: artifact "answer", COMPLETED
+    participant C as Client
+    participant B as backend
+    participant A as agent-service
+    participant M as MCP server
+    C->>B: POST /chat/stream {message, conversation_id}
+    B->>A: A2A SendStreamingMessage (contextId)
+    A-->>B: Task, WORKING "Thinking..."
+    A->>M: call tool (search_knowledge_base / web_search)
+    A-->>B: WORKING "Calling <tool>"
+    M-->>A: chunks or results
+    A-->>B: artifact "answer", COMPLETED
+    B-->>C: SSE status, answer, done
 ```
 
 ## Deployment
 
-- `docker compose up -d --build` starts `pgvector` (healthcheck) and `agent-service` (waits for it).
-- Config comes from `.env` through `env_file`. Compose overrides `DATABASE_URL` to `pgvector:5432` and sets `A2A_PUBLIC_URL`.
-- Ports: `9999` (agent service), `5433` on the host for Postgres.
+- One root `docker-compose.yml`; each service builds from its own folder and has its own `pyproject.toml`, `uv.lock` and Dockerfile.
+- Start order by healthchecks: pgvector, then knowledge-mcp and web-search-mcp, then agent-service, then backend.
+- Each service gets only its own variables from the root `.env` (least privilege).
+- Published ports: backend 8080 (container 8000), agent-service 9999 (dev), pgvector 5433 (dev). MCP servers are internal.
+- Ingest: `docker compose run --rm ingest` (profile `tools`).
 
 ## Decisions and limits
 
-- **A2A for backend to agent.** It is an open standard for agent interop. For one private backend, a plain REST/SSE wrapper would be simpler (see reference.md).
-- **State is in memory** (`InMemorySaver`, `InMemoryTaskStore`): one replica only, and a restart clears conversations.
-- **No authentication** on the service: keep it on the private network until a bearer-token check is added.
-- **Small image**: embeddings are an OpenAI API call, so there is no PyTorch or local model in the image. Each ingest and each RAG query makes an embeddings call (needs `OPENAI_API_KEY`, adds a little latency and cost).
-- Fictional corpus in `data/`; changing it or `EMBEDDING_MODEL` requires re-running ingest.
+- **Tools behind MCP**: the agent has no DB, OpenAI or Tavily credentials, and tools are narrow (no raw SQL).
+- **A2A for backend to agent**: open standard with streaming. A plain REST wrapper would be simpler for one private caller.
+- **Ingest as a run-once container**, not Airflow.
+- **State is in memory** (`InMemorySaver`, `InMemoryTaskStore`): one agent-service replica, and a restart clears conversations.
+- **No authentication** on any service: keep MCP and agent on the private network until auth is added.
+- Fictional corpus in `services/knowledge-mcp/data/`; changing it or `EMBEDDING_MODEL` requires re-running ingest.

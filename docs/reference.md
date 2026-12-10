@@ -25,4 +25,14 @@ MCP connects an agent to tools; A2A connects agents. They are complementary. The
 - [Hackernoon: separate AI agents from your application backend](https://hackernoon.com/agent-graph-engineering-part-2-how-to-separate-ai-agents-from-your-application-backend)
 - [LangChain forum: self-hosted multi-agent deployment](https://forum.langchain.com/t/how-should-i-deploy-a-self-hosted-multi-agent-system/3413): start with a single deployment.
 
+## MCP servers (FastMCP) and RAG as a tool
+
+- [FastMCP: HTTP deployment](https://gofastmcp.com/docs/deployment/http): `run(transport="http")`, serving at `/mcp`, binding `0.0.0.0` in a container.
+- [pgEdge: RAG server vs MCP server](https://www.pgedge.com/blog/rag-servers-vs-mcp-servers-choosing-the-right-approach-for-ai-powered-database-access): why to expose narrow retrieval, not raw SQL, to a model.
+- [DZone: RAG, vector databases and MCP](https://dzone.com/articles/rag-vector-databases-and-mcp): wrapping a vector store in an MCP server for reuse.
+
+## Why not Airflow for ingest
+
+- [Running Airflow in Docker](https://airflow.apache.org/docs/apache-airflow/3.0.6/howto/docker-compose/index.html): asks for at least 4 GB of Docker memory (ideally 8 GB) and runs several services.
+
 Note: the migration guide was read in full. The other pages were only seen as web-search results, so check them before relying on details.
