@@ -1,6 +1,7 @@
 """Ingest the made-up Nimbus Robotics corpus (data/*.md) into pgvector.
 
-Run with: ``uv run ingest``. Re-running recreates the collection (idempotent).
+Run with ``uv run ingest`` or ``docker compose run --rm ingest``.
+Re-running recreates the collection.
 """
 
 from __future__ import annotations
@@ -8,8 +9,8 @@ from __future__ import annotations
 from langchain_core.documents import Document
 from langchain_text_splitters import MarkdownHeaderTextSplitter, RecursiveCharacterTextSplitter
 
-from e2e_agent.config import DATA_DIR
-from e2e_agent.vectorstore import get_vectorstore
+from knowledge_mcp.config import DATA_DIR
+from knowledge_mcp.vectorstore import get_vectorstore
 
 
 def load_chunks() -> list[Document]:

@@ -1,0 +1,33 @@
+[project]
+name = "knowledge-mcp"
+version = "0.1.0"
+description = "FastMCP server over the pgvector knowledge base, plus the ingest job"
+requires-python = ">=3.13"
+dependencies = [
+    "fastmcp>=4.2.8",
+    "langchain-openai>=1.8.8",
+    "langchain-postgres>=0.0.19",
+    "langchain-text-splitters>=1.2.0",
+    "psycopg[binary]>=3.3.10",
+    "python-dotenv>=1.2.4",
+]
+
+[project.scripts]
+knowledge-mcp = "knowledge_mcp.server:main"
+ingest = "knowledge_mcp.ingest:main"
+
+[build-system]
+requires = ["uv_build>=0.9.25,<0.10.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.7",
+]
+
+[tool.uv.build-backend]
+module-name = "knowledge_mcp"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
