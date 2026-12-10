@@ -11,9 +11,9 @@ from langchain_core.language_models.fake_chat_models import FakeMessagesListChat
 from langchain_core.messages import AIMessage
 from starlette.testclient import TestClient
 
-from e2e_agent.a2a.executor import OrchestratorExecutor
-from e2e_agent.a2a.server import RPC_PATH, build_agent_card, build_app
-from e2e_agent.agents.orchestrator import build_orchestrator
+from agent_service.a2a.executor import OrchestratorExecutor
+from agent_service.a2a.server import RPC_PATH, build_agent_card, build_app
+from agent_service.agents.orchestrator import build_orchestrator
 
 
 class ToolCallingFake(FakeMessagesListChatModel):
@@ -30,7 +30,7 @@ class FakeQueue:
 
 
 class FakeRag:
-    def invoke(self, input):
+    async def ainvoke(self, input):
         return {"answer": "The CEO is Asha Verma.", "sources": ["company.md"]}
 
 

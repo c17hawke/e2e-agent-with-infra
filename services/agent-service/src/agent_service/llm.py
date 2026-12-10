@@ -1,15 +1,13 @@
-"""Chat model (Groq) and embedding (OpenAI text-embedding-3-small) factories."""
+"""Chat model (Groq) factory and message helpers."""
 
 from __future__ import annotations
 
 import re
-from functools import lru_cache
 from typing import Literal
 
 from langchain_groq import ChatGroq
-from langchain_openai import OpenAIEmbeddings
 
-from e2e_agent.config import EMBEDDING_MODEL, get_settings
+from agent_service.config import get_settings
 
 _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL)
 
@@ -28,15 +26,6 @@ def get_chat_model(role: Literal["orchestrator", "worker"] = "worker", **kwargs)
         temperature=kwargs.pop("temperature", 0),
         max_tokens=kwargs.pop("max_tokens", 2048),
         **kwargs,
-    )
-
-
-@lru_cache(maxsize=1)
-def get_embeddings() -> OpenAIEmbeddings:
-    """OpenAI embeddings (cached: one client per process)."""
-    return OpenAIEmbeddings(
-        model=EMBEDDING_MODEL,
-        api_key=get_settings().openai_api_key,
     )
 
 

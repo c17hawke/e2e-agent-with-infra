@@ -1,4 +1,4 @@
-"""RAG agent: an explicit LangGraph StateGraph over the pgvector knowledge base.
+"""RAG agent: an explicit LangGraph StateGraph over the knowledge base (via knowledge-mcp).
 
 START -> rewrite_query -> retrieve -> grade_documents -+-> generate  -> END
                                                        +-> not_found -> END
@@ -14,7 +14,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
-from e2e_agent.llm import get_chat_model, message_text
+from agent_service.llm import get_chat_model, message_text
 
 NOT_FOUND_ANSWER = "I could not find information about this in the Nimbus Robotics knowledge base."
 
@@ -37,7 +37,7 @@ ANSWER_PROMPT = (
 
 
 class Retriever(Protocol):
-    def invoke(self, input: str, **kwargs: Any) -> list[Document]: ...
+    async def ainvoke(self, input: str, **kwargs: Any) -> list[Document]: ...
 
 
 class RAGState(TypedDict, total=False):
@@ -53,21 +53,22 @@ def build_rag_graph(
     retriever: Retriever | None = None,
     k: int = 4,
 ) -> CompiledStateGraph:
-    """Compile the RAG graph. ``model``/``retriever`` can be injected for tests."""
+    """Compile the RAG graph (use ``ainvoke``). ``model``/``retriever`` can be injected."""
     if model is None:
         model = get_chat_model("worker")
     if retriever is None:
-        from e2e_agent.vectorstore import get_vectorstore
+        from agent_service.config import get_settings
+        from agent_service.mcp_tools import McpRetriever
 
-        retriever = get_vectorstore().as_retriever(search_kwargs={"k": k})
+        retriever = McpRetriever(get_settings().knowledge_mcp_url, k=k)
 
     def rewrite_query(state: RAGState) -> RAGState:
         msg = model.invoke([SystemMessage(REWRITE_PROMPT), HumanMessage(state["question"])])
         return {"search_query": message_text(msg) or state["question"]}
 
-    def retrieve(state: RAGState) -> RAGState:
+    async def retrieve(state: RAGState) -> RAGState:
         query = state.get("search_query") or state["question"]
-        return {"documents": retriever.invoke(query)}
+        return {"documents": await retriever.ainvoke(query)}
 
     def grade_documents(state: RAGState) -> RAGState:
         docs = state.get("documents", [])

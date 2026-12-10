@@ -13,9 +13,9 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph.state import CompiledStateGraph
 
-from e2e_agent.agents.rag_agent import build_rag_graph
-from e2e_agent.agents.web_agent import build_web_agent
-from e2e_agent.llm import get_chat_model, message_text
+from agent_service.agents.rag_agent import build_rag_graph
+from agent_service.agents.web_agent import build_web_agent
+from agent_service.llm import get_chat_model, message_text
 
 ORCHESTRATOR_SYSTEM_PROMPT = """You are the orchestrator of a small team of agents.
 
@@ -52,24 +52,24 @@ def build_orchestrator(
         web_agent = build_web_agent()
 
     @tool
-    def ask_knowledge_base(question: str) -> str:
-        """Answer a question from the internal Nimbus Robotics knowledge base (pgvector RAG).
+    async def ask_knowledge_base(question: str) -> str:
+        """Answer a question from the internal Nimbus Robotics knowledge base (RAG).
 
         Args:
             question: A complete, self-contained question about Nimbus Robotics.
         """
-        result = rag_graph.invoke({"question": question})
+        result = await rag_graph.ainvoke({"question": question})
         sources = ", ".join(result.get("sources", [])) or "none"
         return f"{result['answer']}\n\n(Knowledge-base sources: {sources})"
 
     @tool
-    def search_web(query: str) -> str:
+    async def search_web(query: str) -> str:
         """Search the public web for current information and return a sourced answer.
 
         Args:
             query: A complete, self-contained research question.
         """
-        result = web_agent.invoke({"messages": [{"role": "user", "content": query}]})
+        result = await web_agent.ainvoke({"messages": [{"role": "user", "content": query}]})
         return message_text(result["messages"][-1])
 
     if checkpointer is True:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from langchain_core.documents import Document
 from langchain_core.language_models.fake_chat_models import (
     FakeMessagesListChatModel,
@@ -9,9 +11,8 @@ from langchain_core.language_models.fake_chat_models import (
 )
 from langchain_core.messages import AIMessage
 
-from e2e_agent.agents.orchestrator import build_orchestrator
-from e2e_agent.agents.rag_agent import NOT_FOUND_ANSWER, build_rag_graph
-from e2e_agent.ingest import load_chunks
+from agent_service.agents.orchestrator import build_orchestrator
+from agent_service.agents.rag_agent import NOT_FOUND_ANSWER, build_rag_graph
 
 
 class FakeRetriever:
@@ -19,7 +20,7 @@ class FakeRetriever:
         self.docs = docs
         self.queries: list[str] = []
 
-    def invoke(self, input: str, **kwargs):
+    async def ainvoke(self, input: str, **kwargs):
         self.queries.append(input)
         return self.docs
 
@@ -29,12 +30,6 @@ class ToolCallingFake(FakeMessagesListChatModel):
 
     def bind_tools(self, tools, **kwargs):
         return self
-
-
-def test_corpus_chunks_have_sources():
-    chunks = load_chunks()
-    assert len(chunks) >= 5
-    assert all(c.metadata["source"].endswith(".md") for c in chunks)
 
 
 def test_rag_graph_answers_with_sources():
@@ -52,9 +47,8 @@ def test_rag_graph_answers_with_sources():
         ]
     )
     retriever = FakeRetriever(docs)
-    result = build_rag_graph(model=model, retriever=retriever).invoke(
-        {"question": "How much PTO do I get?"}
-    )
+    graph = build_rag_graph(model=model, retriever=retriever)
+    result = asyncio.run(graph.ainvoke({"question": "How much PTO do I get?"}))
     assert retriever.queries == ["nimbus pto days"]
     assert result["sources"] == ["hr_policies.md"]
     assert "24 days" in result["answer"]
@@ -63,7 +57,8 @@ def test_rag_graph_answers_with_sources():
 def test_rag_graph_not_found_when_nothing_relevant():
     model = GenericFakeChatModel(messages=iter([AIMessage("query"), AIMessage("no")]))
     retriever = FakeRetriever([Document("irrelevant", metadata={"source": "faq.md"})])
-    result = build_rag_graph(model=model, retriever=retriever).invoke({"question": "Weather?"})
+    graph = build_rag_graph(model=model, retriever=retriever)
+    result = asyncio.run(graph.ainvoke({"question": "Weather?"}))
     assert result["answer"] == NOT_FOUND_ANSWER
     assert result["sources"] == []
 
@@ -94,9 +89,11 @@ def test_orchestrator_routes_to_knowledge_base():
     agent = build_orchestrator(
         model=orchestrator_model, rag_graph=rag, web_agent=web_agent, checkpointer=True
     )
-    result = agent.invoke(
-        {"messages": [{"role": "user", "content": "Who is the CEO of Nimbus?"}]},
-        config={"configurable": {"thread_id": "t1"}},
+    result = asyncio.run(
+        agent.ainvoke(
+            {"messages": [{"role": "user", "content": "Who is the CEO of Nimbus?"}]},
+            config={"configurable": {"thread_id": "t1"}},
+        )
     )
     tool_msgs = [m for m in result["messages"] if m.type == "tool"]
     assert tool_msgs and tool_msgs[0].name == "ask_knowledge_base"

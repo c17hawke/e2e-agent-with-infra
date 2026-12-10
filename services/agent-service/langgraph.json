@@ -1,0 +1,7 @@
+{
+  "dependencies": ["."],
+  "graphs": {
+    "orchestrator": "./src/agent_service/agents/orchestrator.py:make_graph"
+  },
+  "env": "../../.env"
+}

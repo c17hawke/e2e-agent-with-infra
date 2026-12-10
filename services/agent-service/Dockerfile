@@ -9,11 +9,10 @@ ENV UV_COMPILE_BYTECODE=1 \
 WORKDIR /app
 
 # Dependencies first, so this layer is cached until pyproject.toml / uv.lock change.
-COPY pyproject.toml uv.lock README.md ./
+COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
 
 COPY src ./src
-COPY data ./data
 RUN uv sync --frozen --no-dev
 
 RUN useradd --create-home app

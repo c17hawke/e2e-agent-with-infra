@@ -15,7 +15,7 @@ from a2a.server.events import EventQueue
 from a2a.types import TaskState
 from langchain_core.messages import AIMessage
 
-from e2e_agent.llm import message_text
+from agent_service.llm import message_text
 
 logger = logging.getLogger(__name__)
 

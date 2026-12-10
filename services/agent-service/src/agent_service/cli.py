@@ -5,19 +5,20 @@ Run with ``uv run chat`` (REPL) or ``uv run chat "your question"`` (one-shot).
 
 from __future__ import annotations
 
+import asyncio
 import sys
 import uuid
 
 from langchain_core.messages import AIMessage, ToolMessage
 
-from e2e_agent.agents.orchestrator import build_orchestrator
-from e2e_agent.llm import message_text
+from agent_service.agents.orchestrator import build_orchestrator
+from agent_service.llm import message_text
 
 
-def _ask(agent, question: str, thread_id: str) -> None:
+async def _ask(agent, question: str, thread_id: str) -> None:
     config = {"configurable": {"thread_id": thread_id}}
     final = ""
-    for update in agent.stream(
+    async for update in agent.astream(
         {"messages": [{"role": "user", "content": question}]},
         config=config,
         stream_mode="updates",
@@ -38,11 +39,12 @@ def _ask(agent, question: str, thread_id: str) -> None:
 
 
 def main() -> None:
+    sys.stdout.reconfigure(encoding="utf-8")  # answers may hold characters cp1252 can't print
     agent = build_orchestrator()
     thread_id = str(uuid.uuid4())
 
     if len(sys.argv) > 1:
-        _ask(agent, " ".join(sys.argv[1:]), thread_id)
+        asyncio.run(_ask(agent, " ".join(sys.argv[1:]), thread_id))
         return
 
     print("Orchestrator chat (RAG over pgvector + web search). Type 'exit' to quit.\n")
@@ -55,7 +57,7 @@ def main() -> None:
         if question.lower() in {"exit", "quit", ":q"}:
             break
         if question:
-            _ask(agent, question, thread_id)
+            asyncio.run(_ask(agent, question, thread_id))
 
 
 if __name__ == "__main__":

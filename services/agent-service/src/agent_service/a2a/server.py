@@ -16,7 +16,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from e2e_agent.a2a.executor import OrchestratorExecutor
+from agent_service.a2a.executor import OrchestratorExecutor
 
 RPC_PATH = "/a2a/jsonrpc/"
 
@@ -65,7 +65,7 @@ async def _health(_: Request) -> JSONResponse:
 def build_app(agent=None, public_url: str | None = None) -> Starlette:
     """Build the ASGI app. ``agent`` is injectable; by default the real orchestrator."""
     if agent is None:
-        from e2e_agent.agents.orchestrator import build_orchestrator
+        from agent_service.agents.orchestrator import build_orchestrator
 
         agent = build_orchestrator()
     if public_url is None:
