@@ -113,6 +113,29 @@ Example questions:
 - Web: "What's the latest LangGraph release?"
 - Both: "Compare Nimbus Cloud's uptime SLA with AWS's EC2 SLA."
 
+### A2A agent service
+
+The orchestrator can run as an [A2A](https://a2a-protocol.org) service, in a container next to Postgres:
+
+```bash
+docker compose up -d --build
+docker compose run --rm agent-service python -m e2e_agent.ingest   # first time only
+```
+
+| What | URL |
+|---|---|
+| Agent card | http://localhost:9999/.well-known/agent-card.json |
+| JSON-RPC endpoint | http://localhost:9999/a2a/jsonrpc/ |
+| Health check | http://localhost:9999/health |
+
+Try it with the bundled client (calls that share a `--context` id share memory):
+
+```bash
+uv run a2a-client "Who is the CTO of Nimbus Robotics?"
+```
+
+The service keeps conversations in memory and has no authentication, so run one replica on a private network. See [docs/setup.md](docs/setup.md) for details and [docs/HLD.md](docs/HLD.md) for the design.
+
 ### LangGraph Studio (optional)
 
 ```bash
