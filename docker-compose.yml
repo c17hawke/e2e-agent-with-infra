@@ -16,5 +16,25 @@
       timeout: 5s
       retries: 10
 
+  agent-service:
+    build: .
+    container_name: e2e-agent-service
+    env_file: .env
+    environment:
+      # Override the host-side URL from .env: inside the compose network Postgres is `pgvector:5432`.
+      DATABASE_URL: postgresql+psycopg://postgres:postgres@pgvector:5432/vectordb
+      A2A_PUBLIC_URL: ${A2A_PUBLIC_URL:-http://localhost:9999}
+    ports:
+      - "9999:9999"
+    depends_on:
+      pgvector:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:9999/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
 volumes:
   pgdata:
