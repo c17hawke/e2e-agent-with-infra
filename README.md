@@ -51,6 +51,8 @@ tests/test_smoke.py       offline tests with fake models (no keys / DB needed)
 
 ## Setup
 
+> For the full guide (prerequisites, environment variables, database checks and troubleshooting), see **[docs/setup.md](docs/setup.md)**.
+
 Prerequisites: [uv](https://docs.astral.sh/uv/), Docker, an OpenRouter API key and a Tavily API key.
 
 ```bash

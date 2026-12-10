@@ -14,6 +14,8 @@ A multi-agent system: an orchestrator (LangChain `create_agent`) routes question
 
 ## Commands
 
+The full setup guide is in `docs/setup.md`; keep it in step when you change setup steps, env vars or infra.
+
 ```bash
 uv sync                      # install
 docker compose up -d         # Postgres 17 + pgvector on :5432
