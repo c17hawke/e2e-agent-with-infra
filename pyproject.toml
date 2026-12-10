@@ -8,22 +8,25 @@ authors = [
 ]
 requires-python = ">=3.13"
 dependencies = [
+    "a2a-sdk[http-server]>=1.4.1",
     "langchain>=1.5.3",
     "langchain-core>=1.9.3",
     "langchain-groq>=1.2.1",
-    "langchain-huggingface>=1.3.0",
+    "langchain-openai>=1.8.8",
     "langchain-postgres>=0.0.19",
     "langchain-tavily>=0.2.18",
     "langchain-text-splitters>=1.2.0",
     "langgraph>=1.3.2",
     "psycopg[binary]>=3.3.10",
     "python-dotenv>=1.2.4",
-    "sentence-transformers>=6.3.0",
+    "uvicorn>=0.56.0",
 ]
 
 [project.scripts]
 ingest = "e2e_agent.ingest:main"
 chat = "e2e_agent.cli:main"
+agent-service = "e2e_agent.a2a.server:main"
+a2a-client = "e2e_agent.a2a.client:main"
 
 [build-system]
 requires = ["uv_build>=0.9.25,<0.10.0"]
