@@ -1,0 +1,29 @@
+[project]
+name = "web-search-mcp"
+version = "0.1.0"
+description = "FastMCP server exposing Tavily web search"
+requires-python = ">=3.13"
+dependencies = [
+    "fastmcp>=4.2.8",
+    "langchain-tavily>=0.2.18",
+    "python-dotenv>=1.2.4",
+]
+
+[project.scripts]
+web-search-mcp = "web_search_mcp.server:main"
+
+[build-system]
+requires = ["uv_build>=0.9.25,<0.10.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.7",
+]
+
+[tool.uv.build-backend]
+module-name = "web_search_mcp"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
