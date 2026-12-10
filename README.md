@@ -6,7 +6,7 @@ A multi-agent system built with **LangGraph 1.x** and **LangChain 1.x**:
 - **RAG agent**: an explicit LangGraph `StateGraph` that searches a **pgvector** (Postgres) knowledge base about *Nimbus Robotics*, a made-up company.
 - **Web agent**: a LangChain `create_agent` with the **Tavily** web-search tool.
 
-Chat models run on **Groq**. Embeddings come from a local **sentence-transformers** model (`all-MiniLM-L6-v2`, 384 dimensions, CPU). **uv** manages the project.
+Chat models run on **Groq**. Embeddings come from **OpenAI** `text-embedding-3-small` (1536 dimensions, API call, nothing local). **uv** manages the project.
 
 ## Architecture
 
@@ -22,7 +22,7 @@ flowchart LR
         G -->|none| NF[not_found]
     end
     RT <--> PG[(Postgres + pgvector)]
-    RT -. embed query .-> E[all-MiniLM-L6-v2<br/>local]
+    RT -. embed query .-> E[OpenAI<br/>text-embedding-3-small]
     subgraph W["Web agent (create_agent) · MODEL_02"]
         T[tavily_search]
     end
@@ -32,22 +32,29 @@ flowchart LR
 - An `InMemorySaver` checkpointer gives the orchestrator multi-turn memory per `thread_id`.
 - The RAG agent rewrites the question into a search query and retrieves the top 4 chunks. It then asks the LLM to grade each chunk for relevance. It answers only from the chunks that pass, citing source files; if none pass, it says it could not find the answer.
 
+The agent can also run as an A2A service in its own container. See **[docs/HLD.md](docs/HLD.md)** for the system diagram and request flow, and **[docs/reference.md](docs/reference.md)** for sources.
+
 ## Project layout
 
 ```
-docker-compose.yml        pgvector/pgvector:pg17 on localhost:5433
+docker-compose.yml        pgvector/pgvector:pg17 on localhost:5433 + the agent-service container
+Dockerfile                image for the A2A agent service
 data/*.md                 fictional Nimbus Robotics corpus (ingested into pgvector)
+docs/                     setup.md, HLD.md (design), reference.md (sources)
 langgraph.json            LangGraph Studio / `langgraph dev` entry point
 src/e2e_agent/
   config.py               env-var settings (reads .env)
-  llm.py                  Groq chat model + local sentence-transformers embeddings
+  llm.py                  Groq chat model + OpenAI embeddings
   vectorstore.py          PGVector store (collection: nimbus_docs)
   ingest.py               chunk + embed + load data/ into pgvector
   agents/rag_agent.py     RAG StateGraph
   agents/web_agent.py     Tavily web-search agent
   agents/orchestrator.py  orchestrator agent
   cli.py                  interactive chat
-tests/test_smoke.py       offline tests with fake models (no keys / DB needed)
+  a2a/executor.py         A2A AgentExecutor wrapping the orchestrator
+  a2a/server.py           A2A agent service (agent card + JSON-RPC, `uv run agent-service`)
+  a2a/client.py           A2A client (`uv run a2a-client "question"`)
+tests/                    offline tests with fake models (no keys / DB needed)
 ```
 
 ## Setup
@@ -80,7 +87,7 @@ uv run ingest
 | `TAVILY_API_KEY` | Tavily web search |
 | `DATABASE_URL` | SQLAlchemy/psycopg3 URL; defaults to the docker-compose database on port 5433 |
 
-The embedding model needs no key. It's set by `EMBEDDING_MODEL` in `src/e2e_agent/config.py` and downloaded from Hugging Face on first use (about 90 MB).
+`OPENAI_API_KEY` is used only for embeddings. The model is set by `EMBEDDING_MODEL` in `src/e2e_agent/config.py`.
 
 ## Usage
 
