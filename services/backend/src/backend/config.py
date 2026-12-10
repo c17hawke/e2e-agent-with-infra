@@ -1,0 +1,34 @@
+"""Runtime configuration from environment variables (and the repo-root `.env` if present)."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+# Local runs: load the repo-root `.env` (found by walking up from this file). In a container there
+# is none, and real environment variables always win (override=False).
+for _parent in Path(__file__).resolve().parents:
+    if (_parent / ".env").is_file():
+        load_dotenv(_parent / ".env", override=False)
+        break
+
+DEFAULT_AGENT_SERVICE_URL = "http://agent-service:9999"
+
+
+@dataclass(frozen=True)
+class Settings:
+    agent_service_url: str
+    cors_origins: list[str]
+    request_timeout: float
+
+
+def get_settings() -> Settings:
+    origins = os.getenv("CORS_ORIGINS", "")
+    return Settings(
+        agent_service_url=os.getenv("AGENT_SERVICE_URL", "").strip() or DEFAULT_AGENT_SERVICE_URL,
+        cors_origins=[o.strip() for o in origins.split(",") if o.strip()],
+        request_timeout=float(os.getenv("AGENT_TIMEOUT_SECONDS", "120")),
+    )

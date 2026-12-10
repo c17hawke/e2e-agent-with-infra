@@ -1,0 +1,32 @@
+[project]
+name = "backend"
+version = "0.1.0"
+description = "FastAPI backend that chats with the agent service over A2A"
+requires-python = ">=3.13"
+dependencies = [
+    "a2a-sdk>=1.4.1",
+    "fastapi>=0.167.0",
+    "httpx>=0.29.0",
+    "python-dotenv>=1.2.4",
+    "uvicorn>=0.56.0",
+]
+
+[project.scripts]
+backend = "backend.main:main"
+backend-client = "backend.agent_client:main"
+
+[build-system]
+requires = ["uv_build>=0.9.25,<0.10.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.7",
+]
+
+[tool.uv.build-backend]
+module-name = "backend"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
