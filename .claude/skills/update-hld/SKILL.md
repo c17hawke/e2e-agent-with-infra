@@ -1,0 +1,39 @@
+---
+name: update-hld
+description: Use after any major change to infrastructure, architecture or code flow (new or removed service, agent, container, port, env var, protocol, data store, or a changed request flow) to bring docs/HLD.md, its Mermaid diagrams, docs/reference.md and, if needed, README.md and docs/setup.md back in line with the code. Skip for small fixes, refactors without behaviour change, and test-only edits.
+---
+
+# Update the HLD after a major change
+
+`docs/HLD.md` is the short, current-state design doc. It must match the code, so update it in the same task as the change.
+
+## When this applies
+
+Run it if the change touches any of:
+- services, containers, ports, volumes (`docker-compose.yml`, `Dockerfile`)
+- agents, tools or the routing between them (`src/e2e_agent/agents/`)
+- the A2A surface (`src/e2e_agent/a2a/`) or any new protocol or API
+- data stores, checkpointers, embedding model, ingest flow
+- env vars (`.env.example`) or external services (Groq, Tavily, and so on)
+- a known limit or decision listed in the HLD (for example auth, replicas, state storage)
+
+## Steps
+
+1. Read `docs/HLD.md` and the diff (`git diff`, plus new files). Never read `.env`.
+2. Update, keeping each section short:
+   - **System context** diagram: add, remove or rename boxes and arrows. Mark planned items as planned.
+   - **Components** table: one row per component, with its file path.
+   - **Request flow** sequence diagram: only if the call order changed.
+   - **Deployment**: services, ports, env overrides.
+   - **Decisions and limits**: add new trade-offs, delete ones that no longer hold.
+3. Check every Mermaid block still parses: valid `flowchart` / `sequenceDiagram` syntax, quoted labels that contain punctuation, no stale node names.
+4. `docs/reference.md`: add each external source you relied on (title, link, one line on what it supports). Remove sources that no longer apply. Only use sources you actually read.
+5. `README.md`: update only what the change affects (architecture bullets or diagram, project layout, env var table, setup commands). Keep it a summary and link to `docs/HLD.md` instead of repeating it.
+6. `docs/setup.md` and `CLAUDE.md`: keep in step when setup steps, env vars, infra or commands changed (this is a project rule).
+7. Report which files you updated and anything in the HLD you could not verify.
+
+## Rules
+
+- Describe what exists now. Do not document plans as done.
+- Keep the HLD under about 120 lines. Move detail to setup.md or code comments.
+- No secrets, keys or personal data in any doc.
