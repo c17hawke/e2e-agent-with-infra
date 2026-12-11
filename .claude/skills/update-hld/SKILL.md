@@ -10,16 +10,16 @@ description: Use after any major change to infrastructure, architecture or code 
 ## When this applies
 
 Run it if the change touches any of:
-- services, containers, ports, volumes (root `docker-compose.yml`, each `services/*/Dockerfile`)
+- services, containers, ports, volumes (root `docker-compose.yml`, `services/compose.yml`, `infra/*/compose.yml`, each `services/*/Dockerfile`)
 - agents, tools or the routing between them (`services/agent-service/src/agent_service/agents/`)
 - the A2A surface, MCP tools, backend endpoints or any new protocol or API
 - data stores, checkpointers, embedding model, ingest flow
-- env vars (`.env.example`) or external services (Groq, Tavily, and so on)
+- env vars (`.env.example`, `infra/*/.env.example`) or external services (Groq, Tavily, and so on)
 - a known limit or decision listed in the HLD (for example auth, replicas, state storage)
 
 ## Steps
 
-1. Read `docs/HLD.md` and the diff (`git diff`, plus new files). Never read `.env`.
+1. Read `docs/HLD.md` and the diff (`git diff`, plus new files). Never read any `.env`.
 2. Update, keeping each section short:
    - **System context** diagram: add, remove or rename boxes and arrows. Mark planned items as planned.
    - **Components** table: one row per component, with its file path.

@@ -2,7 +2,7 @@
 
 A multi-service agent system. A FastAPI **backend** calls an **agent-service** over A2A. The agent service runs an orchestrator (LangChain `create_agent`) that routes questions to a RAG agent (LangGraph `StateGraph`) and a web-search agent (`create_agent`). Both get their data through MCP servers: **knowledge-mcp** (FastMCP over pgvector) and **web-search-mcp** (FastMCP over Tavily). Each service lives in its own folder under `services/`.
 
-Platform (third-party, under `infra/`, pulled in by the root compose with `include:`):
+Platform (third-party, under `infra/`, pulled in by the root compose with `include:`; our services are included from `services/compose.yml`, each include reading only the `.env` files it needs):
 - **LiteLLM** (`infra/litellm`) is the AI gateway for all traffic:
   - chat models as aliases `orchestrator-llm` / `worker-llm` (Groq upstream)
   - embeddings `text-embedding-3-small` (OpenAI upstream)
@@ -12,7 +12,7 @@ Platform (third-party, under `infra/`, pulled in by the root compose with `inclu
 
 ## Hard rules
 
-- **Never read, open, print, cat, grep or edit `.env`.** To learn which variables exist, read `.env.example`. If you add a new variable, add it to `.env.example` with a placeholder and tell the user to set it in `.env` themselves.
+- **Never read, open, print, cat, grep or edit any `.env`** (the root one and `infra/*/.env`). To learn which variables exist, read the `.env.example` beside it. If you add a new variable, add it to the right `.env.example` with a placeholder and tell the user to set it in that `.env` themselves. Root `.env`: provider keys and app settings; `infra/platform`, `infra/langfuse`, `infra/litellm` `.env`: each folder's own secrets.
 - **Use uv only.** Use `uv add` / `uv remove` / `uv sync` / `uv run`. Never use `pip`, and never edit dependency lists in a `pyproject.toml` by hand.
 - **One project per service.** Each folder under `services/` has its own `pyproject.toml`, `uv.lock`, `Dockerfile` and tests. Run uv from inside the service folder (or `uv run --project services/<name> ...`). Services talk only over the network (A2A, MCP, SQL), never by importing each other.
 - The **backend must not import LangGraph or LangChain**; it only speaks A2A to the agent service.
@@ -31,6 +31,7 @@ The full setup guide is in `docs/setup.md`.
 
 ```bash
 docker compose up -d --build            # app services + LiteLLM (:4000) + Langfuse (:3000) and their stores
+docker compose --profile tools build    # rebuild ingest / seed-prompts (up --build skips the tools profile)
 docker compose run --rm seed-prompts    # create missing agent prompts in Langfuse (label "production")
 docker compose run --rm ingest          # (re)load knowledge-mcp/data/*.md into pgvector "nimbus_docs"
 curl -X POST localhost:8080/chat -H 'content-type: application/json' -d '{"message":"Who is the CTO?"}'
@@ -62,7 +63,7 @@ uv run backend-client "question"        # backend: ask the agent service over A2
 - The RAG graph and the sub-agent tools are async because MCP calls are async: use `ainvoke` / `astream`.
 - If you change `EMBEDDING_MODEL` (in `knowledge_mcp/config.py`), re-run ingest: stored vectors from another model can't be compared with new ones (and `text-embedding-3-small` vectors have 1536 dimensions).
 - Network clients (LiteLLM, Langfuse, Postgres, Tavily) are created only when a builder runs with no injected dependency, so importing modules stays side-effect free apart from `load_dotenv`.
-- Each service loads the repo-root `.env` for local runs (never overriding real environment variables). In compose, each service receives only the variables it needs.
+- Each service loads the repo-root `.env` for local runs (never overriding real environment variables). In compose, each service receives only the variables it needs (see `docker-compose.yml` for which `.env` files each include reads).
 - The knowledge-base content in `services/knowledge-mcp/data/` is fictional. After you change it, re-run ingest.
 - Ruff settings: `ruff.toml` at the repo root (line length 100, rules E, F, I, UP, B; `src = ["services/*/src"]` so each service's package sorts as first-party).
 - Platform images are pinned (`LANGFUSE_IMAGE_TAG`, `LITELLM_IMAGE_TAG`, `SEAWEEDFS_IMAGE_TAG`, ClickHouse in its compose file). LiteLLM's config schema for `mcp_servers` / `agents` changes between versions: re-check `config.yaml` when bumping it.
