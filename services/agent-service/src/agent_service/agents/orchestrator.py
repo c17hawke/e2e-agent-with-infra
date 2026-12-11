@@ -16,21 +16,12 @@ from langgraph.graph.state import CompiledStateGraph
 from agent_service.agents.rag_agent import build_rag_graph
 from agent_service.agents.web_agent import build_web_agent
 from agent_service.llm import get_chat_model, message_text
-
-ORCHESTRATOR_SYSTEM_PROMPT = """You are the orchestrator of a small team of agents.
-
-Tools:
-- ask_knowledge_base: internal knowledge about the company Nimbus Robotics (company facts, \
-leadership, products & pricing, HR policies, engineering handbook, internal FAQ).
-- search_web: current or public information from the internet (news, releases, other \
-companies, general knowledge that may have changed).
-
-Rules:
-1. Questions about Nimbus Robotics -> ask_knowledge_base.
-2. Questions about the outside world or anything time-sensitive -> search_web.
-3. If a question needs both (e.g. comparing Nimbus with a public competitor), call both.
-4. Answer small talk directly without tools.
-5. Never invent facts; base your final answer on tool results and keep their citations."""
+from agent_service.prompts import (
+    ORCHESTRATOR_SYSTEM,
+    PromptProvider,
+    get_prompt_provider,
+    system_prompt_middleware,
+)
 
 
 def build_orchestrator(
@@ -38,6 +29,7 @@ def build_orchestrator(
     rag_graph: CompiledStateGraph | None = None,
     web_agent: CompiledStateGraph | None = None,
     checkpointer: BaseCheckpointSaver | None | bool = True,
+    prompts: PromptProvider | None = None,
 ) -> CompiledStateGraph:
     """Compile the orchestrator.
 
@@ -46,10 +38,12 @@ def build_orchestrator(
     """
     if model is None:
         model = get_chat_model("orchestrator")
+    if prompts is None:
+        prompts = get_prompt_provider()
     if rag_graph is None:
-        rag_graph = build_rag_graph()
+        rag_graph = build_rag_graph(prompts=prompts)
     if web_agent is None:
-        web_agent = build_web_agent()
+        web_agent = build_web_agent(prompts=prompts)
 
     @tool
     async def ask_knowledge_base(question: str) -> str:
@@ -80,7 +74,7 @@ def build_orchestrator(
     return create_agent(
         model,
         tools=[ask_knowledge_base, search_web],
-        system_prompt=ORCHESTRATOR_SYSTEM_PROMPT,
+        middleware=[system_prompt_middleware(prompts, ORCHESTRATOR_SYSTEM)],
         checkpointer=checkpointer,
         name="orchestrator",
     )

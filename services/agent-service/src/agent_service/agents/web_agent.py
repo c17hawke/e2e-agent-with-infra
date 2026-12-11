@@ -10,23 +10,32 @@ from langchain_core.tools import BaseTool
 from langgraph.graph.state import CompiledStateGraph
 
 from agent_service.llm import get_chat_model
-
-WEB_SYSTEM_PROMPT = (
-    "You are a web research agent. Use the web_search tool to find current, public "
-    "information on the internet. Search before answering, prefer recent and authoritative "
-    "sources, and finish with a concise answer followed by a 'Sources:' list of URLs."
+from agent_service.prompts import (
+    WEB_AGENT_SYSTEM,
+    PromptProvider,
+    get_prompt_provider,
+    system_prompt_middleware,
 )
 
 
 def build_web_agent(
     model: BaseChatModel | None = None,
     tools: Sequence[BaseTool] | None = None,
+    prompts: PromptProvider | None = None,
 ) -> CompiledStateGraph:
     if model is None:
         model = get_chat_model("worker")
+    if prompts is None:
+        prompts = get_prompt_provider()
     if tools is None:
         from agent_service.config import get_settings
         from agent_service.mcp_tools import build_web_search_tool
 
-        tools = [build_web_search_tool(get_settings().web_search_mcp_url)]
-    return create_agent(model, tools=list(tools), system_prompt=WEB_SYSTEM_PROMPT, name="web_agent")
+        settings = get_settings()
+        tools = [build_web_search_tool(settings.web_search_mcp_url, headers=settings.mcp_headers)]
+    return create_agent(
+        model,
+        tools=list(tools),
+        middleware=[system_prompt_middleware(prompts, WEB_AGENT_SYSTEM)],
+        name="web_agent",
+    )

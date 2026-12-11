@@ -15,25 +15,16 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
 from agent_service.llm import get_chat_model, message_text
+from agent_service.prompts import (
+    RAG_ANSWER,
+    RAG_GRADE_DOCUMENT,
+    RAG_REWRITE_QUERY,
+    PromptProvider,
+    get_prompt_provider,
+    with_prompt,
+)
 
 NOT_FOUND_ANSWER = "I could not find information about this in the Nimbus Robotics knowledge base."
-
-REWRITE_PROMPT = (
-    "Rewrite the user's question into a concise search query for a semantic vector search over "
-    "internal company documents (HR policies, product specs, engineering handbook, FAQ). "
-    "Return only the query text."
-)
-
-GRADE_PROMPT = (
-    "You judge whether a document chunk is relevant to a question. "
-    "Answer with exactly one word: yes or no."
-)
-
-ANSWER_PROMPT = (
-    "You are the Nimbus Robotics knowledge-base assistant. Answer the question using ONLY the "
-    "context below. If the context is insufficient, say so. Be concise and cite sources inline "
-    "like [hr_policies.md].\n\nContext:\n{context}"
-)
 
 
 class Retriever(Protocol):
@@ -52,18 +43,28 @@ def build_rag_graph(
     model: BaseChatModel | None = None,
     retriever: Retriever | None = None,
     k: int = 4,
+    prompts: PromptProvider | None = None,
 ) -> CompiledStateGraph:
-    """Compile the RAG graph (use ``ainvoke``). ``model``/``retriever`` can be injected."""
+    """Compile the RAG graph (use ``ainvoke``). ``model``/``retriever``/``prompts`` can be injected.
+
+    Prompts are fetched on each run, so Langfuse prompt edits apply without a restart.
+    """
     if model is None:
         model = get_chat_model("worker")
+    if prompts is None:
+        prompts = get_prompt_provider()
     if retriever is None:
         from agent_service.config import get_settings
         from agent_service.mcp_tools import McpRetriever
 
-        retriever = McpRetriever(get_settings().knowledge_mcp_url, k=k)
+        settings = get_settings()
+        retriever = McpRetriever(settings.knowledge_mcp_url, k=k, headers=settings.mcp_headers)
 
     def rewrite_query(state: RAGState) -> RAGState:
-        msg = model.invoke([SystemMessage(REWRITE_PROMPT), HumanMessage(state["question"])])
+        prompt = prompts.get(RAG_REWRITE_QUERY)
+        msg = with_prompt(model, prompt).invoke(
+            [SystemMessage(prompt.format()), HumanMessage(state["question"])]
+        )
         return {"search_query": message_text(msg) or state["question"]}
 
     async def retrieve(state: RAGState) -> RAGState:
@@ -74,14 +75,15 @@ def build_rag_graph(
         docs = state.get("documents", [])
         if not docs:
             return {"documents": []}
-        prompts = [
+        prompt = prompts.get(RAG_GRADE_DOCUMENT)
+        inputs = [
             [
-                SystemMessage(GRADE_PROMPT),
+                SystemMessage(prompt.format()),
                 HumanMessage(f"Question: {state['question']}\n\nDocument:\n{d.page_content}"),
             ]
             for d in docs
         ]
-        verdicts = model.batch(prompts)
+        verdicts = with_prompt(model, prompt).batch(inputs)
         relevant = [
             d
             for d, v in zip(docs, verdicts, strict=True)
@@ -97,9 +99,10 @@ def build_rag_graph(
         context = "\n\n---\n\n".join(
             f"[{d.metadata.get('source', 'unknown')}]\n{d.page_content}" for d in docs
         )
-        msg = model.invoke(
+        prompt = prompts.get(RAG_ANSWER)
+        msg = with_prompt(model, prompt).invoke(
             [
-                SystemMessage(ANSWER_PROMPT.format(context=context)),
+                SystemMessage(prompt.format(context=context)),
                 HumanMessage(state["question"]),
             ]
         )
