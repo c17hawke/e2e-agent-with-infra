@@ -15,9 +15,10 @@ DATA_DIR = SERVICE_ROOT / "data"
 COLLECTION_NAME = "nimbus_docs"
 DEFAULT_DATABASE_URL = "postgresql+psycopg://postgres:postgres@localhost:5433/vectordb"
 
-# OpenAI embedding model (1536-dim), called over the API.
-# Changing it changes the vector space: re-run ingest afterwards.
+# Embedding model (1536-dim), served by the LiteLLM gateway under this name (it maps it to
+# openai/text-embedding-3-small). Changing it changes the vector space: re-run ingest afterwards.
 EMBEDDING_MODEL = "text-embedding-3-small"
+DEFAULT_LITELLM_BASE_URL = "http://litellm:4000"
 
 # Local runs: load the repo-root `.env` (found by walking up from this file). In a container there
 # is none, and real environment variables always win (override=False).
@@ -42,13 +43,17 @@ def _require(name: str) -> str:
 
 @dataclass(frozen=True)
 class Settings:
-    openai_api_key: str
+    litellm_base_url: str
+    litellm_api_key: str
     database_url: str
 
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
     return Settings(
-        openai_api_key=_require("OPENAI_API_KEY"),
+        litellm_base_url=(
+            os.getenv("LITELLM_BASE_URL", "").strip() or DEFAULT_LITELLM_BASE_URL
+        ).rstrip("/"),
+        litellm_api_key=_require("LITELLM_API_KEY"),
         database_url=os.getenv("DATABASE_URL", "").strip() or DEFAULT_DATABASE_URL,
     )
