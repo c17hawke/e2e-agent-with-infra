@@ -1,8 +1,104 @@
 # Specs
 
-Current specifications and design decisions. Update this file after every spec or design change (and add a line to the change log). The picture is in `HLD.md`; risks are in `risk.md`.
+The current specification: what the system is, how each part works, the exact contracts, and the decisions behind them. It is detailed enough to rebuild the project from scratch. Use it together with [`ROADMAP.md`](../ROADMAP.md), which gives the build order, and see **Rebuild guide** below.
 
-## Services
+Update this file after every spec or design change and add a line to the change log. `HLD.md` is the short overview, `setup.md` covers how to run the stack, and `risk.md` lists the risks.
+
+## 1. Purpose and scope
+
+**Nimbus Assistant** answers questions about Nimbus Robotics, a fictional company. It answers from an internal knowledge base (RAG over markdown docs), from the public web, or from both. It remembers each user across conversations, and every model, tool and agent call goes through one AI gateway with full tracing.
+
+In scope:
+- Chat API with streaming
+- Multi-agent orchestration
+- MCP tool servers
+- Per-tenant and per-user memory
+- Gateway, tracing and prompt management
+- A demo UI
+
+Not in scope (non-goals):
+- A product UI. The Streamlit app is a demo and admin tool.
+- End-user authentication. Identity headers must come from an upstream auth proxy.
+- HA or backups for the platform, which runs on a single node.
+
+## 2. Tech stack
+
+| Area | Choice (minimum version from `pyproject.toml` / image tag) |
+|---|---|
+| Language, packaging | Python 3.13 (`python:3.13-slim` images), **uv** (one project + `uv.lock` per service), ruff |
+| Agents | `langchain` ≥ 1.6 (`create_agent`, middleware), `langgraph` ≥ 1.3 (`StateGraph`), `langchain-openai` ≥ 1.8 (all models via the gateway) |
+| Agent protocol | `a2a-sdk` ≥ 1.4 (A2A 1.0, JSON-RPC + SSE) |
+| Tool protocol | `fastmcp` ≥ 4.2 (streamable HTTP) |
+| Memory | `langgraph-checkpoint-redis` ≥ 0.6 (short-term), `langgraph-checkpoint-postgres` ≥ 3.3 `AsyncPostgresStore` (long-term) |
+| Vector store | `langchain-postgres` `PGVector` on `pgvector/pgvector:pg17` |
+| Web search | `langchain-tavily` |
+| HTTP | FastAPI ≥ 0.167, httpx, uvicorn |
+| Demo UI | Streamlit ≥ 1.68 |
+| Gateway | LiteLLM `v1.113.2` (Groq chat upstream, OpenAI embeddings upstream) |
+| Observability | Langfuse v4 self-hosted (`langfuse` SDK ≥ 5.3), ClickHouse `26.3.62.3`, SeaweedFS `4.57` |
+| Datastores | Postgres 17 (platform), Redis 7 (platform), Redis 8.2 (`agent-redis`) |
+
+## 3. Repository layout
+
+```
+docker-compose.yml          root: include-only (infra/* + services/compose.yml)
+ruff.toml                   shared lint/format config
+ROADMAP.md                  milestones and checklist
+docs/                       HLD, specs (this file), setup, risk, reference
+infra/
+  platform/                 platform-postgres (initdb: langfuse, litellm dbs), redis
+  langfuse/                 langfuse-web, langfuse-worker, clickhouse, seaweedfs (+ init)
+  litellm/                  litellm + config.yaml (models, router, MCP, agents)
+services/
+  compose.yml               our services, agent-redis, jobs (profile tools)
+  pgvector/                 Dockerfile + initdb (vector ext, memorydb)
+  knowledge-mcp/            src/knowledge_mcp (server, ingest, config), data/*.md, tests/
+  web-search-mcp/           src/web_search_mcp (server), tests/
+  memory-mcp/               src/memory_mcp (server, store), tests/
+  agent-service/            src/agent_service (a2a/, agents/, memory, checkpointer, context,
+                            llm, mcp_tools, prompts, tracing, seed_prompts, cli), tests/
+  backend/                  src/backend (main, identity, agent_client, schemas, config), tests/
+  demo-frontend/            src/demo_frontend (streamlit_app, app_pages/, presets, gateway,
+                            backend_client, ui), tests/
+```
+
+Every Python service has `pyproject.toml`, `uv.lock`, `Dockerfile`, `README.md`, `src/<package>/` and `tests/`.
+
+## 4. Architecture
+
+Service boundaries and protocols. The full context diagram, including the Langfuse internals, is in `HLD.md`.
+
+```mermaid
+flowchart LR
+    U["Client / auth proxy"] -- "HTTP + SSE, identity headers" --> BE["backend"]
+    DF["demo-frontend"] -- "HTTP + SSE" --> BE
+    DF -. "MCP admin, agent card" .-> GW
+    BE -- "A2A" --> GW["LiteLLM gateway"]
+    GW -- "A2A" --> AS["agent-service"]
+    AS -- "chat completions" --> GW
+    AS -- "MCP" --> GW
+    GW -- "MCP" --> KM["knowledge-mcp"]
+    GW -- "MCP" --> WM["web-search-mcp"]
+    GW -- "MCP" --> MM["memory-mcp"]
+    KM -- "embeddings" --> GW
+    MM -- "embeddings" --> GW
+    KM --- PG[("pgvector: vectordb")]
+    MM --- PGM[("pgvector: memorydb")]
+    AS --- AR[("agent-redis")]
+    WM --> TV["Tavily"]
+    GW --> UP["Groq / OpenAI"]
+    AS -. "traces, prompts" .-> LF["Langfuse"]
+    GW -. "OTEL traces" .-> LF
+```
+
+Rules that shape every service:
+- Services talk only over the network (A2A, MCP, SQL, HTTP) and never import each other.
+- Every LLM, embedding, MCP and A2A call goes through LiteLLM. Services hold only a LiteLLM key and use gateway aliases as model names.
+- The backend never imports LangChain or LangGraph.
+- Identity comes from infrastructure (headers, then A2A metadata, then runtime context), never from a model's tool arguments.
+- Langfuse is optional. Without keys, tracing is a no-op and prompts use built-in defaults.
+
+## 5. Services
 
 | Service | Folder | Port (container) | Published | Needs |
 |---|---|---|---|---|
@@ -24,7 +120,18 @@ Current specifications and design decisions. Update this file after every spec o
 | platform-postgres | `infra/platform` (`postgres:17`) | 5432 | no | none |
 | redis | `infra/platform` (`redis:7`, `noeviction`) | 6379 | no | none |
 
-## Environment variables (per service)
+Console scripts (`uv run <name>`):
+
+| Service | Scripts |
+|---|---|
+| agent-service | `agent-service`, `chat`, `seed-prompts` |
+| backend | `backend`, `backend-client` |
+| knowledge-mcp | `knowledge-mcp`, `ingest` |
+| memory-mcp | `memory-mcp` |
+| web-search-mcp | `web-search-mcp` |
+| demo-frontend | `demo-frontend` |
+
+## 6. Environment variables (per service)
 
 | Service | Variables |
 |---|---|
@@ -37,16 +144,182 @@ Current specifications and design decisions. Update this file after every spec o
 | litellm | `LITELLM_MASTER_KEY`, `LITELLM_SALT_KEY`, `DATABASE_URL`, `GROQ_API_KEY`, `GROQ_MODEL_01` / `_02` (as `groq/<model>`), `OPENAI_API_KEY`, Redis, `LANGFUSE_PUBLIC_KEY` / `_SECRET_KEY`, `LANGFUSE_OTEL_HOST`, `LITELLM_OTEL_V2=true` |
 | langfuse-web / worker | `DATABASE_URL`, `SALT`, `ENCRYPTION_KEY`, `NEXTAUTH_SECRET`, `CLICKHOUSE_*`, `REDIS_*`, `LANGFUSE_S3_{EVENT_UPLOAD,MEDIA_UPLOAD,BATCH_EXPORT}_*` (SeaweedFS, path-style), `LANGFUSE_INIT_*` (org `demo-org`/Demo-org, project `project-one`/Project-One, keys, admin user) |
 
-Compose reads the root `.env` (provider keys, app settings) plus, per include, `infra/platform/.env`, `infra/langfuse/.env` and `infra/litellm/.env` (platform secrets; see `docs/setup.md` for which variable lives where). It passes each service only its own variables. The root `.env` wins on a name clash.
+Compose reads the root `.env` (provider keys, app settings). Each include also reads its own files: `infra/platform/.env`, `infra/langfuse/.env` and `infra/litellm/.env` hold the platform secrets (see `docs/setup.md` for which variable lives where). Each service gets only its own variables. If a name appears in two files, the root `.env` wins. Templates are the `.env.example` files next to each `.env`.
 
-## Contracts
+## 7. Service internals
+
+### 7.1 Orchestrator (`agents/orchestrator.py`, `build_orchestrator`)
+
+A LangChain `create_agent` on `orchestrator-llm`, using the **sub-agents as tools** pattern. Its `context_schema` is `AgentContext`. It is named `orchestrator` and its checkpointer is injected.
+
+```mermaid
+flowchart TB
+    IN["user message + AgentContext(tenant, user)"] --> MW1
+    subgraph MW["middleware (first wraps the rest)"]
+        MW1["system_prompt_middleware<br/>prompt orchestrator-system"] --> MW2["SummarizationMiddleware<br/>trigger 6000 tokens, keep 20 msgs<br/>model worker-llm"]
+        MW2 --> MW3["MemoryRecallMiddleware<br/>before_agent: search top 5 (5 s)<br/>model call: + orchestrator-memory + memories"]
+    end
+    MW3 --> LLM["orchestrator-llm"]
+    LLM -- "ask_knowledge_base(question)" --> RAG["RAG graph"]
+    LLM -- "search_web(query)" --> WEB["web agent"]
+    LLM -- "remember(content, kind) / recall(query)" --> MEM["memory-mcp via MemoryClient"]
+    RAG --> LLM
+    WEB --> LLM
+    MEM --> LLM
+    LLM --> OUT["final answer"]
+```
+
+- Tools:
+  - `ask_knowledge_base` returns the RAG answer plus `(Knowledge-base sources: ...)`.
+  - `search_web` returns the web agent's last message.
+  - `remember` and `recall` exist only when a memory client is set (`MEMORY_ENABLED`).
+- `remember` and `recall` read tenant and user from `ToolRuntime.context`. For user `anonymous` they are no-ops, and a memory failure returns a message instead of raising.
+- `make_graph()` (for `langgraph.json` / LangGraph Studio) has no checkpointer and no long-term memory.
+
+### 7.2 RAG graph (`agents/rag_agent.py`, `build_rag_graph`)
+
+An explicit LangGraph `StateGraph` on `worker-llm`, used with `ainvoke`. State `RAGState`: `question`, `search_query`, `documents`, `answer`, `sources`.
+
+```mermaid
+stateDiagram-v2
+    [*] --> rewrite_query
+    rewrite_query --> retrieve: search_query
+    retrieve --> grade_documents: k=4 docs via knowledge-mcp
+    grade_documents --> generate: any doc graded yes
+    grade_documents --> not_found: none relevant
+    generate --> [*]: answer + sources
+    not_found --> [*]: fixed not-found answer
+```
+
+| Node | Does | Prompt |
+|---|---|---|
+| `rewrite_query` | Turns the question into a search query; if the result is empty, uses the question | `rag-rewrite-query` |
+| `retrieve` | `McpRetriever.ainvoke(query)` calls `search_knowledge_base` and returns `Document`s with `metadata.source` | none |
+| `grade_documents` | One batched LLM call per doc; keeps docs whose verdict starts with "yes" | `rag-grade-document` |
+| `generate` | Answers from `[source]\ncontent` blocks joined by `---`; sources are sorted and deduplicated | `rag-answer` (`{{context}}`) |
+| `not_found` | "I could not find information about this in the Nimbus Robotics knowledge base." | none |
+
+Each generation is linked to its Langfuse prompt version by `with_prompt`. Prompts are fetched on every run, so a change to a prompt takes effect without a restart.
+
+### 7.3 Web agent (`agents/web_agent.py`, `build_web_agent`)
+
+`create_agent` on `worker-llm` with the `web-agent-system` prompt and one tool, `web_search`. That tool, built by `build_web_search_tool`, calls `web_search_mcp-web_search` through the gateway.
+
+### 7.4 A2A executor and identity (`a2a/executor.py`, `context.py`)
+
+```mermaid
+sequenceDiagram
+    participant B as backend
+    participant G as LiteLLM /a2a
+    participant E as OrchestratorExecutor
+    participant O as orchestrator
+    participant R as agent-redis
+    B->>G: message/stream (text, contextId, metadata tenant_id/user_id)
+    G->>E: forward
+    E-->>B: Task (first event)
+    E->>E: AgentContext.from_metadata (defaults if missing, FAILED if invalid)
+    E-->>B: WORKING "Thinking..."
+    E->>O: astream(thread_id = tenant:user:contextId, context = AgentContext)
+    O->>R: load / save checkpoint
+    O-->>E: updates (AIMessage tool_calls / final text)
+    E-->>B: WORKING "Calling <tool>" (per tool call)
+    E-->>B: artifact "answer"
+    E-->>B: COMPLETED (or FAILED "The agent failed to answer. Try again.")
+```
+
+- `AgentContext(tenant_id, user_id)` is frozen and validated against `[A-Za-z0-9_.-]{1,64}`. `has_long_term_memory` is false for user `anonymous`.
+- The server builds the agent in its lifespan, after `open_checkpointer()` has opened the Redis saver or `InMemorySaver`.
+- An empty question gives `FAILED "Empty question."`.
+
+### 7.5 Memory (short-term and long-term)
+
+```mermaid
+flowchart LR
+    subgraph ST["short-term: conversation"]
+        CP["checkpointer.open_checkpointer"] -- "CHECKPOINT_BACKEND=redis" --> RS["AsyncRedisSaver<br/>TTL CHECKPOINT_TTL_MINUTES, refresh on read"]
+        CP -- "memory (default)" --> IM["InMemorySaver"]
+    end
+    subgraph LT["long-term: per user"]
+        MC["McpMemoryClient<br/>search / save"] --> MMCP["memory-mcp tools"]
+        MMCP --> ST2[("AsyncPostgresStore<br/>ns: tenant, t, user, u, memories<br/>index on content, 1536 dims")]
+    end
+    O["orchestrator"] --> CP
+    O --> MC
+```
+
+- Short-term memory is keyed by `thread_id`, and long threads are summarized (§7.1).
+- Long-term memory is best-effort: a timeout or failure means the agent answers without memories, and a chat never fails because of it.
+- `save_memory` is idempotent. The id is a uuid5 of the normalized content, so saving the same fact twice gives one memory.
+
+### 7.6 Model client, MCP adapters, tracing, prompts
+
+- **`llm.py`**: `get_chat_model("orchestrator" | "worker")` returns a `GatewayChatModel`, a `ChatOpenAI` on `LITELLM_BASE_URL` that adds the run's Langfuse session metadata to each request. `message_text()` strips `<think>` blocks.
+- **`mcp_tools.py`**: `call_mcp_tool(url, name, args, headers)` opens a FastMCP client for each call. It resolves gateway-prefixed names (`match_tool_name`) and falls back to JSON in text content when the result has no structured output. It also provides `McpRetriever` and `build_web_search_tool`. In tests the URL can be an in-process FastMCP server.
+- **`tracing.py`**: `trace_run()` creates one trace per run, with a root observation `nimbus-assistant` holding the input and output, session = context id, user = user id, and tags. It also returns the LangChain `CallbackHandler`. If setup fails, the run continues untraced.
+- **`prompts.py`**: `DEFAULT_PROMPTS` are the fallbacks. `LangfusePromptProvider` uses label `production` with a 60 s cache, and `StaticPromptProvider` is used when Langfuse is off. `seed_prompts.py` creates any missing prompts.
+
+```mermaid
+flowchart LR
+    P["prompts.get(name)"] --> Q{"Langfuse keys set?"}
+    Q -- no --> D["DEFAULT_PROMPTS[name]"]
+    Q -- yes --> L["Langfuse get_prompt(label production, cache 60 s)"]
+    L -- "error" --> D
+    L -- ok --> V["prompt + version (linked to generation)"]
+```
+
+### 7.7 Backend (`services/backend`)
+
+- `identity.py` reads and validates `X-Tenant-Id` / `X-User-Id`. An invalid value gives 400; a missing one falls back to the defaults.
+- `agent_client.AgentClient` (a2a-sdk client, `Authorization: Bearer <key>`):
+  - `stream()` yields `status` / `answer` events from streamed events, and also accepts a single final `Task`.
+  - `ask()` returns only the answer.
+  - Errors map to `AgentUnavailableError` (502) and `AgentTimeoutError` (504).
+- `main.create_app(agent=None)` lets tests inject a fake `AgentClient`.
+
+### 7.8 MCP servers
+
+- **knowledge-mcp**:
+  - The server wraps `PGVector` (collection `nimbus_docs`) and embeds through the gateway.
+  - `ingest` splits markdown in two passes: first `MarkdownHeaderTextSplitter`, then a recursive splitter (800 chars, 100 overlap).
+  - Chunk ids are deterministic (`<file>::<n>`), and each run recreates the collection.
+- **web-search-mcp**: `langchain-tavily` search, mapped to `{title, url, content}`.
+- **memory-mcp**: LangGraph `AsyncPostgresStore` with a pgvector index. At startup it creates `memorydb` if it is missing, and it runs an optional TTL sweeper.
+- All three expose `/mcp` (streamable HTTP) and `/health`.
+
+### 7.9 Gateway (`infra/litellm/config.yaml`)
+
+```mermaid
+flowchart LR
+    C["clients (key)"] --> G{"LiteLLM"}
+    G -- "orchestrator-llm" --> G1["groq/GROQ_MODEL_01"]
+    G -- "worker-llm (fallback: orchestrator-llm)" --> G2["groq/GROQ_MODEL_02"]
+    G -- "text-embedding-3-small" --> OA["openai/text-embedding-3-small"]
+    G -- "/mcp/knowledge_mcp" --> K["knowledge-mcp:8000/mcp"]
+    G -- "/mcp/web_search_mcp" --> W["web-search-mcp:8000/mcp"]
+    G -- "/mcp/memory_mcp" --> M["memory-mcp:8000/mcp"]
+    G -- "/a2a/nimbus-assistant" --> A["agent-service:9999"]
+```
+
+- Router: `num_retries: 2`, `timeout: 60`, shared state in the platform Redis.
+- Logging: `callbacks: ["langfuse_otel"]`, with `drop_params: true`.
+- The keys and the database URL come from `general_settings`.
+
+### 7.10 Demo frontend (`services/demo-frontend`)
+
+- `streamlit_app.py` uses `st.navigation` over `app_pages/`: chat, memory, tools, scenarios and system.
+- `backend_client.py` parses SSE and sends the identity headers.
+- `gateway.py` makes the MCP and agent-card calls through LiteLLM with `FRONTEND_LITELLM_API_KEY`.
+- `presets.py` holds every pre-canned input.
+- `ui.get_clients()` reads fakes from `st.session_state["clients"]` in tests.
+
+## 8. Contracts
 
 **Backend HTTP**
-- Identity: headers `X-Tenant-Id` and `X-User-Id` on both chat endpoints, each `[A-Za-z0-9_.-]{1,64}`; invalid gives 400; missing falls back to `DEFAULT_TENANT_ID` / `DEFAULT_USER_ID`. They must be set by an upstream auth proxy that strips client-supplied copies; the backend has no auth.
+- Identity: headers `X-Tenant-Id` and `X-User-Id` on both chat endpoints, each `[A-Za-z0-9_.-]{1,64}`. An invalid value gives 400; a missing one falls back to `DEFAULT_TENANT_ID` / `DEFAULT_USER_ID`. An upstream auth proxy must set these headers and strip any copies sent by the client; the backend has no auth of its own.
 - `POST /chat` body `{"message": str (1-4000 chars), "conversation_id": str?}` returns `{"answer": str, "conversation_id": str}`. Errors: 400 invalid identity header, 422 invalid input, 502 agent unavailable or failed, 504 agent timeout.
-- `POST /chat/stream` same body; SSE events `status` (`{"text"}`, zero or more), `answer` (`{"text"}`), `done` (`{"conversation_id"}`), or `error` (`{"status", "detail"}`).
+- `POST /chat/stream` takes the same body and sends SSE events: `status` (`{"text"}`, zero or more), `answer` (`{"text"}`), `done` (`{"conversation_id"}`), or `error` (`{"status", "detail"}`).
 - `GET /health` returns `{"status": "ok"}`.
-- `conversation_id` is the A2A `contextId`: same id and same user means same conversation memory.
+- `conversation_id` is the A2A `contextId`: the same id for the same user continues the same conversation memory.
 
 **Demo frontend** (Streamlit, `services/demo-frontend`; a demo and admin tool, not a product UI)
 - Chat goes only through the backend: `POST /chat/stream` (default) or `POST /chat`, with `X-Tenant-Id` / `X-User-Id` from the sidebar and the `conversation_id` the backend returned. Conversations are listed per identity for the browser session; the server keeps the history.
@@ -57,53 +330,185 @@ Compose reads the root `.env` (provider keys, app settings) plus, per include, `
 
 **Agent service (A2A 1.0, JSON-RPC)**
 - Agent card: `GET /.well-known/agent-card.json`. JSON-RPC endpoint: `/a2a/jsonrpc/`. Health: `GET /health`.
-- Task lifecycle per request: `Task`, `WORKING` ("Thinking...", then "Calling <tool>"), an `answer` artifact, then `COMPLETED` or `FAILED`.
-- Request metadata: `message.metadata = {"tenant_id", "user_id"}` (set by the backend). Missing values use the defaults; invalid ones (not `[A-Za-z0-9_.-]{1,64}`) fail the task (`FAILED`).
-- LangGraph `thread_id` = `<tenant_id>:<user_id>:<contextId>`, so another user guessing a conversation id gets an empty thread. Checkpoints go to Redis (`CHECKPOINT_BACKEND=redis`, TTL refreshed on read) or an in-process `InMemorySaver`. The orchestrator gets `AgentContext(tenant_id, user_id)` as runtime context; the Langfuse trace gets `user_id` = user and tag `tenant:<tenant>`.
-- Context size: `SummarizationMiddleware` (trigger 6000 tokens, keep the last 20 messages; summary model = `worker-llm`).
-- Long-term memory in the orchestrator: before each turn `MemoryRecallMiddleware` searches the top 5 memories for the user's message (5 s timeout; any failure means none) and appends them, with the `orchestrator-memory` prompt, to the system prompt. Tools `remember(content, kind)` and `recall(query)` take tenant and user from runtime context only. `MEMORY_ENABLED=false`, user `anonymous` and `make_graph()` (LangGraph dev) have no long-term memory.
+- Task lifecycle per request: `Task`, then `WORKING` ("Thinking...", then "Calling <tool>"), then an `answer` artifact, then `COMPLETED` or `FAILED`.
+- Request metadata: `message.metadata = {"tenant_id", "user_id"}`, set by the backend. Missing values use the defaults; invalid ones (not `[A-Za-z0-9_.-]{1,64}`) fail the task (`FAILED`).
+- The LangGraph `thread_id` is `<tenant_id>:<user_id>:<contextId>`, so another user who guesses a conversation id gets an empty thread. Checkpoints go to Redis (`CHECKPOINT_BACKEND=redis`, TTL refreshed on read) or to an in-process `InMemorySaver`. The orchestrator gets `AgentContext(tenant_id, user_id)` as runtime context. The Langfuse trace gets `user_id` = user and tag `tenant:<tenant>`.
+- Context size: `SummarizationMiddleware` (trigger 6000 tokens, keep the last 20 messages; summary model `worker-llm`).
+- Long-term memory in the orchestrator:
+  - Before each turn, `MemoryRecallMiddleware` searches for the top 5 memories matching the user's message (5 s timeout; any failure means no memories).
+  - It appends them, with the `orchestrator-memory` prompt, to the system prompt.
+  - Tools `remember(content, kind)` and `recall(query)` take tenant and user from runtime context only.
+  - There is no long-term memory when `MEMORY_ENABLED=false`, for user `anonymous`, or in `make_graph()` (LangGraph dev).
 
 **LiteLLM gateway** (`http://litellm:4000`; auth `Authorization: Bearer <key>`, or `x-litellm-api-key` for MCP)
-- OpenAI-compatible `/v1/chat/completions` with models `orchestrator-llm`, `worker-llm`; `/v1/embeddings` with `text-embedding-3-small`. Retries 2, timeout 60 s, fallback `worker-llm` -> `orchestrator-llm`.
+- OpenAI-compatible `/v1/chat/completions` with models `orchestrator-llm` and `worker-llm`, and `/v1/embeddings` with `text-embedding-3-small`. Retries 2, timeout 60 s, fallback `worker-llm` -> `orchestrator-llm`.
 - Request `metadata` (`session_id`, `trace_name`, `tags`, `trace_user_id`) is forwarded to Langfuse. agent-service sends `session_id` = A2A context id on every call of a run.
-- MCP: `/mcp/knowledge_mcp`, `/mcp/web_search_mcp`, `/mcp/memory_mcp` (streamable HTTP). Tool names are prefixed: `knowledge_mcp-search_knowledge_base`, `web_search_mcp-web_search`, `memory_mcp-save_memory`, ...; agent-service resolves the prefix.
-- A2A: `/a2a/nimbus-assistant` (JSON-RPC, card at `/.well-known/agent-card.json` below it, URL rewritten to the gateway). The card declares `capabilities.streaming`, so progress events pass through; clients also accept a single final `Task`.
+- MCP: `/mcp/knowledge_mcp`, `/mcp/web_search_mcp`, `/mcp/memory_mcp` (streamable HTTP). Tool names are prefixed (`knowledge_mcp-search_knowledge_base`, `web_search_mcp-web_search`, `memory_mcp-save_memory`, ...), and agent-service resolves the prefix.
+- A2A: `/a2a/nimbus-assistant` (JSON-RPC; the card is at `/.well-known/agent-card.json` below it, with its URL rewritten to the gateway). The card declares `capabilities.streaming`, so progress events pass through. Clients also accept a single final `Task`.
 
 **Langfuse** (Project-One)
-- One trace per agent run: root observation `nimbus-assistant` (type agent) with input = question, output = answer (level ERROR + status message on failure), session id = A2A context id, tags `agent-service`, `a2a` or `cli`. LangChain spans and generations nest under it.
+- One trace per agent run: root observation `nimbus-assistant` (type agent) with input = question and output = answer (level ERROR and a status message on failure), session id = A2A context id, and tags `agent-service`, `a2a` or `cli`. LangChain spans and generations nest under it.
 - Prompts (text, label `production`): `orchestrator-system`, `rag-rewrite-query`, `rag-grade-document`, `rag-answer` (variable `{{context}}`), `web-agent-system`, `orchestrator-memory` (guidance on using memories). RAG generations link to the prompt version.
 
 **MCP tools** (streamable HTTP at `/mcp`)
-- knowledge-mcp: `search_knowledge_base(query: str, k: int = 4)` returns `[{content, source}]`, k clamped to 1-10.
-- memory-mcp: `tenant_id` and `user_id` are the first two arguments of every tool, supplied by the calling service and validated against `[A-Za-z0-9_.-]{1,64}`. `save_memory(tenant_id, user_id, content, kind="fact")` (idempotent: id is a uuid5 of the normalized content), `search_memories(..., query, k=5)` (k 1-20), `list_memories(..., limit=20)` (newest first, 1-100), `delete_memory(..., memory_id)`, `forget_user(...)`. Namespace `("tenant", tenant_id, "user", user_id, "memories")`. The server trusts these arguments from any caller that can reach it, so restrict access with LiteLLM keys.
+- knowledge-mcp: `search_knowledge_base(query: str, k: int = 4)` returns `[{content, source}]`, with k clamped to 1-10.
+- memory-mcp:
+  - `tenant_id` and `user_id` are the first two arguments of every tool. The calling service supplies them, and they are validated against `[A-Za-z0-9_.-]{1,64}`.
+  - Tools:
+    - `save_memory(tenant_id, user_id, content, kind="fact")`: idempotent, the id is a uuid5 of the normalized content.
+    - `search_memories(..., query, k=5)`: k 1-20.
+    - `list_memories(..., limit=20)`: newest first, 1-100.
+    - `delete_memory(..., memory_id)`
+    - `forget_user(...)`
+  - Namespace `("tenant", tenant_id, "user", user_id, "memories")`.
+  - The server trusts these arguments from any caller that can reach it, so restrict access with LiteLLM keys.
 - web-search-mcp: `web_search(query: str, max_results: int = 5)` returns `[{title, url, content}]`, clamped to 1-10.
 
-**Data**
-- pgvector collection `nimbus_docs`, 1536-dim vectors (`text-embedding-3-small`), chunks 800/100 after a markdown header split, ids `<file>::<n>`.
-- Long-term memory: database `memorydb` on the pgvector Postgres (created by `initdb/02-memorydb.sql` on fresh volumes, and by memory-mcp at startup if missing), LangGraph `AsyncPostgresStore` with a semantic index on field `content` (`text-embedding-3-small`, 1536 dims). Optional `MEMORY_TTL_DAYS` (0 = never) with a TTL sweeper; reads renew it.
-- Conversation checkpoints: `agent-redis`, keys managed by `AsyncRedisSaver`, TTL `CHECKPOINT_TTL_MINUTES`.
+## 9. Data
 
-## Decisions
+```mermaid
+flowchart LR
+    subgraph PGV["pgvector container (Postgres 17 + vector)"]
+        V[("vectordb<br/>collection nimbus_docs<br/>id file::n, content, source, 1536-dim")]
+        M[("memorydb<br/>LangGraph store<br/>ns tenant/t/user/u/memories<br/>value: content, kind; index on content")]
+    end
+    subgraph AR["agent-redis (Redis 8.2)"]
+        C[("checkpoints per thread_id<br/>tenant:user:contextId, TTL")]
+    end
+    subgraph PP["platform-postgres (Postgres 17)"]
+        LFD[("langfuse")]
+        LLD[("litellm: keys, spend")]
+    end
+    CH[("ClickHouse: traces")] --- S3[("SeaweedFS: events, media")]
+```
+
+- pgvector collection `nimbus_docs`: 1536-dim vectors (`text-embedding-3-small`), 800/100 chunks after a markdown header split, ids `<file>::<n>`. Source docs: `services/knowledge-mcp/data/*.md` (company_overview, engineering_handbook, faq, hr_policies, product_specs; all fictional).
+- Long-term memory:
+  - Database `memorydb` on the pgvector Postgres. `initdb/02-memorydb.sql` creates it on fresh volumes, and memory-mcp creates it at startup if it is missing.
+  - LangGraph `AsyncPostgresStore` with a semantic index on field `content` (`text-embedding-3-small`, 1536 dims).
+  - Optional `MEMORY_TTL_DAYS` (0 = never) with a TTL sweeper; reads renew the TTL.
+- Conversation checkpoints: `agent-redis`, with keys managed by `AsyncRedisSaver` and TTL `CHECKPOINT_TTL_MINUTES`.
+- If you change the embedding model, re-run ingest and clear `memorydb`: vectors from different models can't be compared.
+
+## 10. Deployment and start order
+
+The root `docker-compose.yml` only `include`s `infra/platform`, `infra/langfuse`, `infra/litellm` and `services/compose.yml`. Services start when their dependencies are healthy (`depends_on: condition: service_healthy`).
+
+```mermaid
+flowchart LR
+    PP["platform-postgres"] --> LFW["langfuse-web / worker"]
+    RD["redis"] --> LFW
+    CH["clickhouse"] --> LFW
+    SW["seaweedfs"] --> SWI["seaweedfs-init (job)"] --> LFW
+    PP --> LL["litellm"]
+    RD --> LL
+    PGV["pgvector"] --> KM["knowledge-mcp"]
+    LL --> KM
+    PGV --> MM["memory-mcp"]
+    LL --> MM
+    WM["web-search-mcp"]
+    LL --> AS["agent-service"]
+    LFW --> AS
+    KM --> AS
+    WM --> AS
+    MM --> AS
+    AR["agent-redis"] --> AS
+    AS --> BE["backend"]
+    BE --> DF["demo-frontend"]
+    LL --> DF
+    PGV -.-> ING["ingest (tools)"]
+    LL -.-> ING
+    LFW -.-> SP["seed-prompts (tools)"]
+```
+
+- One-shot jobs: `seaweedfs-init` runs automatically. `ingest` and `seed-prompts` are in profile `tools`, so rebuild them with `docker compose --profile tools build`.
+- Published ports:
+  - demo-frontend 8501
+  - backend 8080
+  - Langfuse 3000
+  - LiteLLM 4000
+  - SeaweedFS S3 8333
+  - agent-service 9999 (dev)
+  - pgvector 5433 (dev)
+
+  Everything else is internal.
+- Every service has a healthcheck and `restart: unless-stopped`.
+
+## 11. Rebuild guide
+
+Build in roadmap order. Each step should end with green offline tests and a working `docker compose up`.
+
+1. **M0/M1, services and agents.**
+   1. Create the repo root `ruff.toml`.
+   2. Build the pgvector image with its init SQL.
+   3. Build knowledge-mcp (§7.8), then ingest the KB.
+   4. Build web-search-mcp.
+   5. Build agent-service: the RAG graph (§7.2), the web agent (§7.3), the orchestrator (§7.1) and the A2A executor (§7.4).
+   6. Build the backend (§7.7).
+   7. Write the root compose.
+   *Can change:* the LLM provider (only the gateway config knows it), the search provider (only web-search-mcp), and the KB content (re-ingest).
+2. **M2, platform.**
+   1. Add `infra/platform`, then `infra/langfuse` (headless init), then `infra/litellm` with the `config.yaml` from §7.9.
+   2. Switch every client to `ChatOpenAI` / `OpenAIEmbeddings` on `LITELLM_BASE_URL`.
+   3. Add `tracing.py` and `prompts.py`, plus the `seed-prompts` job.
+   *Can change:* drop Langfuse, since it is optional; any OTEL backend can receive LiteLLM traces.
+3. **M3, config.**
+   1. Give each infra folder its own `.env.example`.
+   2. Move our services to `services/compose.yml`, which the root includes.
+4. **M4, memory.**
+   1. Add the identity headers to the backend and send them as A2A metadata.
+   2. Add `AgentContext` and the scoped `thread_id`.
+   3. Add `agent-redis` with `checkpointer.py`.
+   4. Build memory-mcp, add `memory.py` (recall middleware and tools), and add the `orchestrator-memory` prompt.
+   *Can change:* the long-term store, for example Mem0, behind the same MCP tools.
+5. **M5, demo UI.** Build the Streamlit app over the backend and gateway (§7.10).
+
+Conventions to keep while rebuilding:
+- Every builder accepts injected `model` / `retriever` / `tools` / `prompts` / sub-graphs / clients.
+- Network clients are created only when nothing is injected, and importing a module has no side effects apart from `load_dotenv`.
+- Code that calls MCP is async (`ainvoke` / `astream`).
+- `message.text` is a property.
+- Use `create_agent`, not the deprecated `create_react_agent`.
+- Identity is never a model argument.
+- No provider SDK or provider key in any service.
+
+## 12. Testing strategy
+
+- Each service has offline `pytest` tests: no keys, no database, no network. Run `uv run pytest` inside the service folder.
+- Fakes:
+  - `FakeMessagesListChatModel`, with a no-op `bind_tools` for `create_agent`
+  - fake retrievers with `ainvoke`
+  - in-process FastMCP servers passed as the MCP "url"
+  - a fake `AgentClient` (backend)
+  - fake memory clients and fake Langfuse clients
+  - Streamlit `AppTest` with fake clients in `st.session_state["clients"]`
+- `services/agent-service/tests/conftest.py` disables Langfuse for every test.
+- Lint and format: `uv run ruff check . && uv run ruff format .` (root `ruff.toml`: line length 100, rules E, F, I, UP, B).
+- End-to-end checks against the running stack are described in `docs/setup.md` (health, gateway models, MCP and agent, ingest, chat, traces, memory isolation).
+
+## 13. Decisions
 
 - Folder-per-service under `services/`, one `pyproject.toml`/`uv.lock` each, root compose only.
-- A2A between backend and agent: open standard and streaming; a plain REST wrapper would be simpler for one private caller (see `reference.md`).
-- Knowledge and web search sit behind narrow MCP tools (no raw SQL), so the agent holds no DB, OpenAI or Tavily credentials.
-- Ingest is a run-once container, not Airflow (Airflow needs 4 GB+ Docker memory and several containers).
-- Embeddings via the OpenAI API (through LiteLLM), so no PyTorch in any image.
-- LiteLLM is the only holder of provider keys and the single entry point for models, MCP servers and the A2A agent; services use OpenAI-compatible clients and gateway aliases.
-- Langfuse v4 self-hosted, with SeaweedFS replacing MinIO; Langfuse and LiteLLM share one platform Postgres (separate databases) and one Redis (prefixed keys). pgvector stays app-only.
-- Agent traces come from the agent's Langfuse callback; gateway generations are grouped with them by session rather than nested, to avoid duplicate generations.
-
-- Short-term memory in Redis 8 (native TTL and JSON/search modules that `langgraph-checkpoint-redis` needs), in its own container so Langfuse/LiteLLM Redis 7 is untouched.
-- Long-term memory is its own MCP service, so the backend (Postgres/pgvector today, chosen as durable and already deployed) can be swapped, for example for Mem0, without touching the agent. Rejected: Redis Iris (managed/commercial, Redis Cloud or self-managed Kubernetes only) and open-source `redis/agent-memory-server` (deprecated per its README; cannot confirm its LLM calls go through LiteLLM).
-- Identity is infrastructure-supplied (headers, then A2A metadata, then runtime context), never a model argument.
-- LLM response caching (LiteLLM `cache_params`) is a separate future concern.
-- The demo frontend is Streamlit (Python, no build step, native chat and status elements). It chats only through the backend; memory admin and raw tool calls go to the MCP servers through the gateway with its own key, because the backend has no admin API and must not grow one for a demo.
+- A2A between the backend and the agent, because it is an open standard with streaming. A plain REST wrapper would be simpler for one private caller (see `reference.md`).
+- Knowledge and web search sit behind narrow MCP tools with no raw SQL, so the agent holds no DB, OpenAI or Tavily credentials.
+- Ingest is a run-once container, not Airflow (Airflow needs 4 GB+ of Docker memory and several containers).
+- Embeddings come from the OpenAI API (through LiteLLM), so no image needs PyTorch.
+- LiteLLM is the only holder of provider keys and the single entry point for models, MCP servers and the A2A agent. Services use OpenAI-compatible clients and gateway aliases.
+- Langfuse v4 is self-hosted, with SeaweedFS instead of MinIO. Langfuse and LiteLLM share one platform Postgres (separate databases) and one Redis (prefixed keys). pgvector holds only app data.
+- Agent traces come from the agent's Langfuse callback. Gateway generations are grouped with them by session, not nested, to avoid duplicate generations.
+- Short-term memory is in Redis 8 (native TTL and the JSON/search modules that `langgraph-checkpoint-redis` needs), in its own container so the Redis 7 used by Langfuse and LiteLLM is untouched.
+- Long-term memory is its own MCP service, so its backend can be swapped (for example for Mem0) without touching the agent. Postgres/pgvector is the backend today, because it is durable and already deployed.
+  - Rejected: Redis Iris (managed/commercial; Redis Cloud or self-managed Kubernetes only).
+  - Rejected: the open-source `redis/agent-memory-server` (deprecated per its README; can't confirm that its LLM calls go through LiteLLM).
+- Identity is supplied by infrastructure (headers, then A2A metadata, then runtime context), never as a model argument.
+- LLM response caching (LiteLLM `cache_params`) is a separate future concern (roadmap M9).
+- The demo frontend uses Streamlit (Python, no build step, native chat and status elements). It chats only through the backend. Memory admin and raw tool calls go to the MCP servers through the gateway with the frontend's own key, because the backend has no admin API and shouldn't grow one for a demo.
 
 ## Change log
 
 | Date | Change |
 |---|---|
+| 2026-12-12 | Spec restructured as a rebuild spec: purpose and scope, tech stack, repo layout, architecture, service internals (orchestrator, RAG graph, web agent, A2A executor, memory, tracing and prompts, backend, MCP servers, gateway, demo frontend), data, start order, rebuild guide, testing, each with Mermaid diagrams. New root `ROADMAP.md` (milestones M0–M10). No behaviour change. |
 | 2026-12-11 | New `demo-frontend` (Streamlit, :8501): Chat (stream or blocking, identities, conversations), Memory (memory-mcp admin), Tools (raw MCP), Scenarios (scripted isolation and memory demos), System (health, agent card), with pre-canned inputs on every page. New `FRONTEND_LITELLM_API_KEY` and `FRONTEND_PORT`. Image built and healthy; System page checked against the running stack. |
 | 2026-12-11 | Memory and multi-tenancy: conversation checkpoints in `agent-redis` (TTL, summarization of long threads); new `memory-mcp` (LangGraph store on pgvector `memorydb`) registered in LiteLLM; orchestrator recalls and saves per-user memories (`orchestrator-memory` prompt); backend reads `X-Tenant-Id` / `X-User-Id` and sends them as A2A metadata; `thread_id` is `<tenant>:<user>:<contextId>`. Not yet verified end to end through the LiteLLM A2A gateway (metadata forwarding). |
 | 2026-12-11 | Platform secrets moved from the root `.env` to `infra/platform/.env`, `infra/langfuse/.env`, `infra/litellm/.env` (each with `.env.example`); our services moved from the root compose to `services/compose.yml`, so the root compose only includes. Verified end to end: all 13 containers healthy, gateway models/MCP/agent/embeddings, prompts seeded, 22 chunks ingested, KB and web answers through the backend, traces in Langfuse. |
