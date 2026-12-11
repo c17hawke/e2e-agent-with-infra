@@ -77,8 +77,8 @@ Goal: a Streamlit UI that demos and administers the stack without becoming the p
 Goal: close the open trust gaps before anything leaves localhost.
 - [ ] Verify end to end that the LiteLLM A2A gateway forwards message metadata (`tenant_id`, `user_id`)
 - [ ] Auth proxy in front of the backend that sets `X-Tenant-Id` / `X-User-Id` and strips client copies
-- [ ] Per-service LiteLLM virtual keys with MCP access lists (no master key in services)
-- [ ] Scoped `FRONTEND_LITELLM_API_KEY` (the three MCP servers and the agent only)
+- [ ] Per-service LiteLLM virtual keys with MCP access lists (no master key in services) *(partial: `infra/litellm/mint_keys.py` and policies done in M11; keys still to be minted and set)*
+- [ ] Scoped `FRONTEND_LITELLM_API_KEY` (the three MCP servers and the agent only) *(partial: policy in `key_policies.json`)*
 - [ ] Production compose profile without the 9999 (agent-service) and 5433 (pgvector) dev ports
 - [ ] Non-default pgvector credentials outside dev
 - [ ] Memory poisoning and PII review of the `orchestrator-memory` guidance; document the delete and forget flows
@@ -115,15 +115,20 @@ Goal: run beyond a single dev machine.
 - [ ] Backups for pgvector (`vectordb`, `memorydb`) and `agent-redis`
 - [ ] Image-tag upgrade checklist (LiteLLM `mcp_servers` / `agents` schema, Langfuse v4 API)
 
-### M11: Guardrails and policies via the LiteLLM gateway
-Goal: every call that passes through the gateway is checked and limited centrally, so services need no guardrail code of their own. M8 keeps PII out of traces; this milestone keeps it away from the LLM provider and stops unsafe input and output. Check the `guardrails` schema and the supported modes against the pinned `LITELLM_IMAGE_TAG` before writing config.
-- [ ] `guardrails:` section in `infra/litellm/config.yaml`; record in specs which guardrails are `default_on` and which are applied per key or per request
-- [ ] PII masking before the provider: Presidio guardrail (`pre_call`, mask or block) with analyzer and anonymizer containers in a new `infra/presidio/` (shared with the M8 phase 2 NER masking)
-- [ ] Prompt-injection and jailbreak check on user input (`pre_call`)
-- [ ] Indirect prompt injection: guardrails on MCP tool results (Tavily web results, KB chunks, recalled memories) before they reach the model, where the pinned LiteLLM supports MCP guardrail modes; otherwise a checking step in agent-service
-- [ ] Output checks (`post_call`): content moderation, and no leaked secrets or keys in answers
-- [ ] Policies per virtual key and team (builds on the M6 per-service keys): allowed models and MCP servers, `max_budget`, `tpm_limit` / `rpm_limit`, and the guardrails each key must run
-- [ ] Failure behaviour: a blocked call returns a clear error that the backend and demo-frontend show to the user (no 500); decide fail-open or fail-closed when a guardrail backend is down
-- [ ] Guardrail results visible in Langfuse traces (blocked or masked, which rule matched)
-- [ ] Red-team question set (injection, PII, jailbreak) added to the M10 evals; demo-frontend Scenarios preset
-- [ ] Docs: specs (gateway policies section, env table), risk, setup, `update-hld`
+### M11: Guardrails and policies via the LiteLLM gateway *(partial)*
+Goal: every call that passes through the gateway is checked and limited centrally, so services need no guardrail code of their own. M8 keeps PII out of traces; this milestone keeps it away from the LLM provider and stops unsafe input and output. Built on LiteLLM's built-in content filter (checked against the pinned v1.113.2); per-key guardrails are Enterprise-only, so guardrails are global (`default_on`).
+- [x] `guardrails:` section in `infra/litellm/config.yaml` (four `default_on` content-filter guardrails); documented in specs 7.9
+- [x] PII before the provider: card numbers, IBANs, passports and API keys blocked, emails and phones masked (`input-pii-secrets`, `pre_call`)
+- [ ] Phase 2: NER masking for names and addresses (Presidio, shared with M8 phase 2)
+- [x] Prompt-injection and jailbreak check on user input (`input-prompt-injection`, `pre_call`)
+- [x] Indirect prompt injection: `mcp-result-injection` (`post_mcp_call`) on web, KB and memory results; agent-service withholds blocked results instead of failing the run
+- [x] Output checks (`output-safety`, `post_call`): harmful categories and leaked secrets
+- [x] Per-key policies: `infra/litellm/key_policies.json` + `mint_keys.py` (models, MCP servers, agents, rpm/tpm, budget)
+- [ ] Mint the keys on the running stack and verify the access lists (needs the master key; setup.md step 6)
+- [x] Failure behaviour: generic refusal without the reason (A2A `REJECTED`, backend 422 `policy_blocked`, frontend warning); the blocked turn is rolled back. Fail-open/closed does not apply: the filter runs inside the gateway
+- [x] Guardrail results in Langfuse: agent trace WARNING `guardrail_blocked: <rule>`
+- [ ] Check that LiteLLM's own spans show `guardrail_information` (masked entities) in Langfuse
+- [x] Demo-frontend Guardrails prompts and scenario
+- [ ] Red-team question set in the M10 evals
+- [ ] Rebuild agent-service, backend and demo-frontend images and run the Guardrails scenario end to end
+- [x] Docs: specs, risk, setup (steps 6 and 7, troubleshooting), CLAUDE.md
