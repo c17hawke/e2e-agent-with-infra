@@ -91,12 +91,15 @@ Goal: replica-safe agent and fewer, cheaper calls per question.
 - [ ] HNSW index on the pgvector collection before the corpus passes a few thousand chunks
 - [ ] Load test through the backend (latency per hop, Groq rate limits)
 
-### M8: Observability privacy
-Goal: no raw PII stored in Langfuse.
-- [ ] `infra/otel-collector/`: OpenTelemetry Collector (contrib, pinned) with `redaction` + `transform` processors in front of Langfuse `/api/public/otel`
-- [ ] Point LiteLLM `LANGFUSE_OTEL_HOST` at the collector
-- [ ] Send agent-service spans to the collector and keep prompt REST calls on Langfuse
-- [ ] Phase 2: NER-based masking (Presidio) for names and addresses
+### M8: Observability privacy (OTel Collector gateway)
+Goal: no raw PII stored in Langfuse. An OpenTelemetry Collector sits between both trace producers (LiteLLM and agent-service) and Langfuse, and masks PII in span attributes before they are stored. Regex masking catches structured PII (email, phone, card, national IDs, IBAN, IPs, API keys) but not free-text names or addresses. It covers traces only: the LLM provider still sees the raw prompt.
+- [ ] `infra/otel-collector/` (included from the root compose): `otel/opentelemetry-collector-contrib` pinned by `OTEL_COLLECTOR_IMAGE_TAG`, OTLP/HTTP receiver on :4318, health check on :13133, depends on `langfuse-web`
+- [ ] `config.yaml`: traces pipeline `memory_limiter` → `redaction` (`allow_all_keys`, `blocked_values` regexes, `summary: silent`) → `transform` (OTTL `replace_pattern` extras) → `batch` → `otlphttp` exporter to `langfuse-web:3000/api/public/otel` with Basic auth from the `LANGFUSE_INIT_PROJECT_*` keys
+- [ ] Point LiteLLM `LANGFUSE_OTEL_HOST` at the collector (check the path it appends; set `traces_url_path` on the receiver if needed)
+- [ ] Send agent-service spans to the collector through a new `LANGFUSE_OTEL_ENDPOINT` (custom span exporter in `tracing.py`; unset means straight to Langfuse) and keep prompt REST calls (`PromptProvider`, `seed-prompts`) on `LANGFUSE_BASE_URL`; injectable, no-op without keys, offline test
+- [ ] Env and docs: `OTEL_COLLECTOR_IMAGE_TAG` and `LANGFUSE_OTEL_ENDPOINT` in `.env.example`; specs (env table, PII handling), risk (PII-in-traces reduced, regex-only gap), setup; `update-hld`
+- [ ] Verify: a chat with an email and a card number shows `****` in both the LiteLLM generation and the `nimbus-assistant` trace; sessions and prompt links still work; `seed-prompts` still succeeds; with the collector stopped, chat requests still succeed
+- [ ] Phase 2: NER-based masking (Presidio) for names and addresses (Langfuse server-side masking or SDK `mask=`)
 
 ### M9: Cost and latency
 Goal: don't pay twice for the same answer.
