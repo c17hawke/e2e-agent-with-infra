@@ -32,7 +32,7 @@ flowchart LR
     G -. traces, cost .-> LF
 ```
 
-Design: [docs/HLD.md](docs/HLD.md) · Contracts: [docs/specs.md](docs/specs.md) · Risks: [docs/risk.md](docs/risk.md) · Sources: [docs/reference.md](docs/reference.md)
+Design: [docs/HLD.md](docs/HLD.md) · Spec (rebuild-grade): [docs/specs.md](docs/specs.md) · Roadmap: [ROADMAP.md](ROADMAP.md) · Risks: [docs/risk.md](docs/risk.md) · Sources: [docs/reference.md](docs/reference.md)
 
 ## Quick start
 

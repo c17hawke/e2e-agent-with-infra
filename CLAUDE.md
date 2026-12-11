@@ -23,7 +23,7 @@ Platform (third-party, under `infra/`, pulled in by the root compose with `inclu
 - Treat `message.text` as a property, not a method.
 - **Every LLM, embedding, MCP and A2A call goes through LiteLLM.** Services use OpenAI-compatible clients (`langchain-openai`) pointed at `LITELLM_BASE_URL` with a LiteLLM key, and only gateway aliases as model names. Never add a provider SDK (`langchain-groq`, ...) or provider key to a service; add the model to `infra/litellm/config.yaml` instead.
 - **Langfuse is optional at runtime and in tests.** Tracing and prompts degrade to no-ops / built-in defaults when its keys are unset, and must never fail a request. New prompts go in `agent_service/prompts.py` (`DEFAULT_PROMPTS`, used as the Langfuse fallback) and are created by `seed-prompts`.
-- **Keep the docs in step.** After a spec or design change, update `docs/specs.md` in the same task, and `docs/risk.md` if a risk changed. After a major infra, architecture or flow change, use the `update-hld` skill (`.claude/skills/update-hld`). `docs/setup.md` must follow setup steps, env vars and infra.
+- **Keep the docs in step.** After a spec or design change, update `docs/specs.md` in the same task, and `docs/risk.md` if a risk changed. After a major infra, architecture or flow change, use the `update-hld` skill (`.claude/skills/update-hld`). `docs/setup.md` must follow setup steps, env vars and infra. In `ROADMAP.md`, tick an item (`- [x]`) when it is done, and add new planned work as unchecked items. `docs/specs.md` is the rebuild spec: keep its service internals and Mermaid diagrams in line with the code.
 
 ## Commands
 

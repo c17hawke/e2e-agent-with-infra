@@ -27,7 +27,7 @@ Run it if the change touches any of:
    - **Deployment**: services, ports, env overrides.
    - **Decisions and limits**: add new trade-offs, delete ones that no longer hold.
 3. Check every Mermaid block still parses: valid `flowchart` / `sequenceDiagram` syntax, quoted labels that contain punctuation, no stale node names.
-4. `docs/specs.md`: update the services, env vars, contracts and decisions sections that changed, and add a dated line to the change log. `docs/risk.md`: add new risks, update status, or mark resolved ones.
+4. `docs/specs.md`: update the services, env vars, contracts and decisions sections that changed, and add a dated line to the change log. Also update its **Service internals** diagrams, **Data**, **Deployment and start order** and **Rebuild guide** if they changed. `docs/risk.md`: add new risks, update status, or mark resolved ones. `ROADMAP.md`: tick finished items, add new planned ones, and keep open items in step with `risk.md`.
 5. `docs/reference.md`: add each external source you relied on (title, link, one line on what it supports). Remove sources that no longer apply. Only use sources you actually read.
 6. `README.md`: update only what the change affects (architecture bullets or diagram, project layout, env var table, setup commands). Keep it a summary and link to `docs/HLD.md` instead of repeating it.
 7. `docs/setup.md` and `CLAUDE.md`: keep in step when setup steps, env vars, infra or commands changed (this is a project rule).
