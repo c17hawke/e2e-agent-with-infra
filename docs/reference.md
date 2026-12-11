@@ -1,6 +1,6 @@
 # References
 
-Sources used for the A2A and agent-service design.
+Sources used for the design: A2A and agent service, MCP, the LiteLLM gateway and self-hosted Langfuse.
 
 ## A2A protocol and SDK
 
@@ -36,3 +36,22 @@ MCP connects an agent to tools; A2A connects agents. They are complementary. The
 - [Running Airflow in Docker](https://airflow.apache.org/docs/apache-airflow/3.0.6/howto/docker-compose/index.html): asks for at least 4 GB of Docker memory (ideally 8 GB) and runs several services.
 
 Note: the migration guide was read in full. The other pages were only seen as web-search results, so check them before relying on details.
+
+## LiteLLM AI gateway
+
+- [LiteLLM MCP gateway](https://docs.litellm.ai/docs/mcp) and [MCP config reference](https://docs.litellm.ai/docs/mcp_config_reference): `mcp_servers` with `transport: http`, client URLs `/mcp/<server>`, the `x-litellm-api-key` header, tool-name prefixing.
+- [LiteLLM A2A agent gateway](https://docs.litellm.ai/docs/a2a): `agents:` with `agent_card_params` (v1.96+), `/a2a/{agent}` endpoint, card URL rewritten to the proxy, needs a2a-sdk >= 1.1.
+- [LiteLLM Langfuse OTEL v2 migration](https://docs.litellm.ai/docs/observability/langfuse_to_otel_v2_migration) and [OpenTelemetry v2](https://docs.litellm.ai/docs/observability/opentelemetry_v2): `callbacks: ["langfuse_otel"]`, `LITELLM_OTEL_V2`, `LANGFUSE_OTEL_HOST`, `LITELLM_OTEL_LANGFUSE_SPAN_SCOPE`, metadata fields (`session_id`, `trace_name`, `tags`).
+- [LiteLLM health endpoints](https://docs.litellm.ai/docs/proxy/health): unauthenticated `/health/liveliness` and `/health/readiness`.
+- [LiteLLM Docker quick start](https://docs.litellm.ai/docs/proxy/docker_quick_start) and [releases](https://github.com/BerriAI/litellm/releases): image `ghcr.io/berriai/litellm:<tag>` (non-root since v1.111), master and salt keys, pinned tag.
+
+## Langfuse (self-hosted)
+
+- [Docker Compose deployment](https://langfuse.com/self-hosting/deployment/docker-compose) and its [`docker-compose.yml`](https://github.com/langfuse/langfuse/blob/main/docker-compose.yml): v4 images, required env vars for web and worker, Redis `noeviction`, ClickHouse version, single-node limits.
+- [Headless initialization](https://langfuse.com/self-hosting/administration/headless-initialization): `LANGFUSE_INIT_ORG_*`, `_PROJECT_*` (keys `pk-lf-`/`sk-lf-`), `_USER_*`; values unquoted in compose.
+- [Blob storage](https://langfuse.com/self-hosting/deployment/infrastructure/blobstorage): SeaweedFS officially supported (`-s3.config` required for auth), event/media/batch-export S3 variables, path-style addressing.
+- [langfuse-docs PR #3911](https://github.com/langfuse/langfuse-docs/pull/3911): SeaweedFS documented as first-class and the Helm chart default.
+- [MinIO archived: self-hosted alternatives](https://pinggy.io/blog/minio_archived_self_hosted_s3_alternatives/): why not MinIO (repo archived April 2026). Seen in search results only.
+- [Langfuse LangChain / LangGraph integration](https://langfuse.com/integrations/frameworks/langchain) and [link prompts to traces](https://langfuse.com/docs/prompt-management/features/link-to-traces): `CallbackHandler`, `langfuse_prompt` metadata. Seen in search results only; behaviour confirmed in the installed SDK.
+
+Notes: the Langfuse SDK details (v5: `propagate_attributes`, `start_as_current_observation`, the handler's prompt-linking rules, the v4 `observations` read API) were checked against the installed `langfuse` 5.3.0 package. SeaweedFS's `/healthz`, LiteLLM's agent-card rewrite, MCP prefixing and OTEL export were confirmed against running containers. The LiteLLM and Langfuse doc pages were read through a fetch agent; some were truncated.

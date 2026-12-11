@@ -1,21 +1,29 @@
 # e2e-agent-with-infra
 
-A multi-service agent system built with **LangGraph 1.x**, **LangChain 1.x**, **A2A** and **MCP**. Each service has its own folder, dependencies and Docker image; one root `docker-compose.yml` runs them all.
+A multi-service agent system built with **LangGraph 1.x**, **LangChain 1.x**, **A2A** and **MCP**, behind a **LiteLLM** AI gateway and observed with self-hosted **Langfuse**. Each service has its own folder, dependencies and Docker image; one root `docker-compose.yml` runs them all.
 
 | Service | What it does |
 |---|---|
-| [`services/backend`](services/backend) | FastAPI chat API (`/chat`, `/chat/stream` SSE). Talks to the agent over A2A. |
-| [`services/agent-service`](services/agent-service) | Orchestrator, RAG graph and web agent on Groq, served over **A2A**. |
-| [`services/knowledge-mcp`](services/knowledge-mcp) | FastMCP server over pgvector (OpenAI `text-embedding-3-small`), plus the ingest job and the fictional *Nimbus Robotics* corpus. |
+| [`services/backend`](services/backend) | FastAPI chat API (`/chat`, `/chat/stream` SSE). Talks to the agent over A2A, through the gateway. |
+| [`services/agent-service`](services/agent-service) | Orchestrator, RAG graph and web agent, served over **A2A**. Traced in Langfuse; prompts managed in Langfuse. |
+| [`services/knowledge-mcp`](services/knowledge-mcp) | FastMCP server over pgvector (`text-embedding-3-small` via the gateway), plus the ingest job and the fictional *Nimbus Robotics* corpus. |
 | [`services/web-search-mcp`](services/web-search-mcp) | FastMCP server over Tavily web search. |
 | [`services/pgvector`](services/pgvector) | Postgres 17 with the `vector` extension. |
+| [`infra/litellm`](infra/litellm) | LiteLLM gateway: all chat and embedding models (Groq, OpenAI), both MCP servers and the A2A agent, with keys, retries and spend. |
+| [`infra/langfuse`](infra/langfuse) | Langfuse v4 (org *Demo-org*, project *Project-One*): tracing and prompt management, on ClickHouse and SeaweedFS (S3). |
+| [`infra/platform`](infra/platform) | Postgres (Langfuse + LiteLLM databases) and Redis. |
 
 ```mermaid
 flowchart LR
     C[Client] --> B[backend]
-    B -- A2A --> A[agent-service]
-    A -- MCP --> K[knowledge-mcp] --> P[(pgvector)]
-    A -- MCP --> W[web-search-mcp] --> T[Tavily]
+    B -- A2A --> G[LiteLLM gateway]
+    G -- A2A --> A[agent-service]
+    A -- "LLM + MCP" --> G
+    G -- MCP --> K[knowledge-mcp] --> P[(pgvector)]
+    G -- MCP --> W[web-search-mcp] --> T[Tavily]
+    G --> L[Groq / OpenAI]
+    A -. traces, prompts .-> LF[Langfuse]
+    G -. traces, cost .-> LF
 ```
 
 Design: [docs/HLD.md](docs/HLD.md) · Contracts: [docs/specs.md](docs/specs.md) · Risks: [docs/risk.md](docs/risk.md) · Sources: [docs/reference.md](docs/reference.md)
@@ -25,8 +33,9 @@ Design: [docs/HLD.md](docs/HLD.md) · Contracts: [docs/specs.md](docs/specs.md) 
 > Full guide with prerequisites, environment variables and troubleshooting: **[docs/setup.md](docs/setup.md)**.
 
 ```bash
-cp .env.example .env                    # then fill in GROQ, TAVILY and OPENAI keys
+cp .env.example .env                    # then fill in the provider keys and generate the secrets
 docker compose up -d --build            # wait until `docker compose ps` shows everything healthy
+docker compose run --rm seed-prompts    # create the agent prompts in Langfuse
 docker compose run --rm ingest          # load the knowledge base (first time, or after editing data)
 
 curl -X POST http://localhost:8080/chat -H "content-type: application/json" \
@@ -38,10 +47,11 @@ Example questions: "How many PTO days can I carry over?" (knowledge base), "What
 | What | URL |
 |---|---|
 | Chat API | http://localhost:8080 (`/chat`, `/chat/stream`, `/docs`) |
-| A2A agent card | http://localhost:9999/.well-known/agent-card.json |
-| A2A JSON-RPC endpoint | http://localhost:9999/a2a/jsonrpc/ |
+| Langfuse (traces, prompts) | http://localhost:3000 |
+| LiteLLM gateway (API, admin UI `/ui`) | http://localhost:4000 (`/v1/...`, `/mcp/<server>`, `/a2a/nimbus-assistant`) |
+| A2A agent, direct (dev) | http://localhost:9999/.well-known/agent-card.json |
 
-Pass the returned `conversation_id` back to continue a conversation. The services keep conversations in memory and have no authentication, so run one agent-service replica on a private network (see [docs/risk.md](docs/risk.md)).
+Pass the returned `conversation_id` back to continue a conversation; in Langfuse it is the session ID. Conversations are kept in memory and only the gateway checks keys, so run one agent-service replica on a private network (see [docs/risk.md](docs/risk.md)).
 
 ## Development
 

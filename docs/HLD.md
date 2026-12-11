@@ -7,37 +7,53 @@ Short, current-state view of the system. Details: `specs.md` (contracts), `setup
 ```mermaid
 flowchart LR
     FE[Frontend / curl] -- "HTTP + SSE" --> BE["backend<br/>FastAPI :8080 (host)"]
-    EXT[Other A2A agents] -. A2A .-> AG
-    BE -- "A2A JSON-RPC + SSE" --> AG
+    BE -- "A2A /a2a/nimbus-assistant" --> GW
+    EXT["Other clients<br/>(A2A agents, MCP clients)"] -. "LiteLLM key" .-> GW
+    GW["LiteLLM gateway :4000<br/>models, MCP, A2A, keys, spend"] -- "A2A JSON-RPC + SSE" --> AG
     subgraph AG["agent-service :9999"]
         direction TB
-        EX["A2A executor<br/>contextId = thread_id"] --> O["Orchestrator<br/>create_agent + InMemorySaver"]
+        EX["A2A executor<br/>contextId = thread_id = Langfuse session"] --> O["Orchestrator<br/>create_agent + InMemorySaver"]
         O -- ask_knowledge_base --> R["RAG agent<br/>StateGraph"]
         O -- search_web --> W["Web agent<br/>create_agent"]
     end
-    R -- "MCP: search_knowledge_base" --> KM["knowledge-mcp<br/>FastMCP :8000"]
-    W -- "MCP: web_search" --> WM["web-search-mcp<br/>FastMCP :8000"]
-    KM <--> PG[("pgvector<br/>:5432")]
-    KM -. embeddings .-> OA[OpenAI<br/>text-embedding-3-small]
+    AG -- "chat: orchestrator-llm / worker-llm" --> GW
+    AG -- "MCP /mcp/(server)" --> GW
+    GW -- MCP --> KM["knowledge-mcp<br/>FastMCP :8000"]
+    GW -- MCP --> WM["web-search-mcp<br/>FastMCP :8000"]
+    KM -- "embeddings" --> GW
+    KM <--> PG[("pgvector")]
     WM --> TV[Tavily]
-    O --> GQ[Groq]
-    R --> GQ
-    W --> GQ
-    ING["ingest job<br/>(run once)"] --> KM
-    ING --> PG
+    GW --> GQ[Groq]
+    GW --> OA["OpenAI<br/>text-embedding-3-small"]
+    AG -- "traces, prompts" --> LF
+    GW -- "OTEL traces + cost" --> LF
+    subgraph LF["Langfuse v4 :3000 (Demo-org / Project-One)"]
+        direction TB
+        LW[langfuse-web] --- LK[langfuse-worker]
+        LK --- CH[(ClickHouse)]
+        LK --- S3[("SeaweedFS S3 :8333")]
+    end
+    LF --- PP[("platform-postgres<br/>langfuse + litellm dbs")]
+    GW --- PP
+    LF --- RD[(Redis)]
+    GW --- RD
+    ING["ingest job"] --> KM
 ```
 
-The ingest job uses the knowledge-mcp image (it owns `data/` and the embeddings code).
+The ingest job uses the knowledge-mcp image. `seed-prompts` (agent-service image) creates the prompts in Langfuse.
 
-## Services
+## Components
 
-| Service | Folder | Role |
+| Component | Folder | Role |
 |---|---|---|
-| backend | `services/backend` | Chat API (`/chat`, `/chat/stream`). Speaks A2A to the agent; never imports LangGraph |
-| agent-service | `services/agent-service` | Orchestrator, RAG graph and web agent, served over A2A. Holds only the Groq key |
-| knowledge-mcp | `services/knowledge-mcp` | `search_knowledge_base` tool, embeddings, pgvector access, ingest |
+| backend | `services/backend` | Chat API (`/chat`, `/chat/stream`). Calls the agent over A2A through LiteLLM; never imports LangGraph |
+| agent-service | `services/agent-service` | Orchestrator, RAG graph and web agent over A2A. Holds only a LiteLLM key and Langfuse keys; `tracing.py`, `prompts.py` |
+| knowledge-mcp | `services/knowledge-mcp` | `search_knowledge_base` tool, pgvector access, ingest; embeddings via LiteLLM |
 | web-search-mcp | `services/web-search-mcp` | `web_search` tool over Tavily |
-| pgvector | `services/pgvector` | Postgres 17 with the `vector` extension |
+| pgvector | `services/pgvector` | Postgres 17 + `vector`: app data only |
+| LiteLLM | `infra/litellm` | AI gateway: model aliases, retries and fallbacks, MCP gateway, A2A agent gateway, virtual keys, spend, Langfuse logging |
+| Langfuse | `infra/langfuse` | Tracing and prompt management: web, worker, ClickHouse, SeaweedFS (S3), headless init |
+| platform | `infra/platform` | `platform-postgres` (databases `langfuse`, `litellm`) and Redis |
 
 ## Request flow
 
@@ -45,31 +61,40 @@ The ingest job uses the knowledge-mcp image (it owns `data/` and the embeddings 
 sequenceDiagram
     participant C as Client
     participant B as backend
+    participant G as LiteLLM
     participant A as agent-service
     participant M as MCP server
+    participant L as Langfuse
     C->>B: POST /chat/stream {message, conversation_id}
-    B->>A: A2A SendStreamingMessage (contextId)
-    A-->>B: Task, WORKING "Thinking..."
-    A->>M: call tool (search_knowledge_base / web_search)
-    A-->>B: WORKING "Calling <tool>"
-    M-->>A: chunks or results
-    A-->>B: artifact "answer", COMPLETED
+    B->>G: A2A SendStreamingMessage (contextId, LiteLLM key)
+    G->>A: forward (message/stream)
+    A->>L: open trace "nimbus-assistant" (input, session = contextId)
+    A-->>B: Task, WORKING "Thinking..." (via G)
+    A->>G: chat completion (orchestrator-llm, session metadata)
+    G->>L: generation + cost (same session)
+    A->>G: MCP call /mcp/knowledge_mcp or /mcp/web_search_mcp
+    G->>M: search_knowledge_base / web_search
+    M-->>A: chunks or results (via G)
+    A-->>B: WORKING "Calling <tool>", artifact "answer", COMPLETED
+    A->>L: trace output = answer (batched, async)
     B-->>C: SSE status, answer, done
 ```
 
 ## Deployment
 
-- One root `docker-compose.yml`; each service builds from its own folder and has its own `pyproject.toml`, `uv.lock` and Dockerfile.
-- Start order by healthchecks: pgvector, then knowledge-mcp and web-search-mcp, then agent-service, then backend.
-- Each service gets only its own variables from the root `.env` (least privilege).
-- Published ports: backend 8080 (container 8000), agent-service 9999 (dev), pgvector 5433 (dev). MCP servers are internal.
-- Ingest: `docker compose run --rm ingest` (profile `tools`).
+- One root `docker-compose.yml` with our services; it `include`s `infra/platform`, `infra/langfuse` and `infra/litellm`. Each service builds from its own folder.
+- Start order by healthchecks: datastores, then Langfuse and LiteLLM, then the MCP servers, then agent-service, then backend. One-shot jobs: `seaweedfs-init` (bucket, automatic), `ingest` and `seed-prompts` (profile `tools`).
+- Each container gets only its own variables from the root `.env`. Provider keys (Groq, OpenAI) live only in LiteLLM.
+- Published ports: backend 8080, Langfuse 3000, LiteLLM 4000, SeaweedFS S3 8333 (browser media uploads), agent-service 9999 (dev), pgvector 5433 (dev). MCP servers, ClickHouse, Redis and platform-postgres are internal.
+- Image pins: Langfuse `4`, LiteLLM `v1.113.2`, SeaweedFS `4.57`, ClickHouse `26.3.62.3`.
 
 ## Decisions and limits
 
-- **Tools behind MCP**: the agent has no DB, OpenAI or Tavily credentials, and tools are narrow (no raw SQL).
-- **A2A for backend to agent**: open standard with streaming. A plain REST wrapper would be simpler for one private caller.
-- **Ingest as a run-once container**, not Airflow.
-- **State is in memory** (`InMemorySaver`, `InMemoryTaskStore`): one agent-service replica, and a restart clears conversations.
-- **No authentication** on any service: keep MCP and agent on the private network until auth is added.
-- Fictional corpus in `services/knowledge-mcp/data/`; changing it or `EMBEDDING_MODEL` requires re-running ingest.
+- **One gateway for every hop** (LLM, embeddings, MCP, A2A): one place for keys, retries and fallbacks, spend and logs. Changing a model is a `config.yaml` edit. Cost: LiteLLM is a single point of failure and adds a hop.
+- **Agent traces from the agent, gateway generations from LiteLLM:** the agent's LangChain callback builds the full tree. LiteLLM logs each upstream call with cost under the same Langfuse **session**, not inside the agent trace, so generations are not duplicated.
+- **Prompts in Langfuse** (label `production`, 60 s client cache), with built-in defaults as fallback; Langfuse being down never fails a request.
+- **SeaweedFS instead of MinIO** for Langfuse blob storage (MinIO's repo is archived; SeaweedFS is officially supported by Langfuse).
+- **Tools behind MCP**: narrow tools, no raw SQL; the agent has no DB or Tavily credentials.
+- **State is in memory** (`InMemorySaver`, `InMemoryTaskStore`): one agent-service replica; a restart clears conversations.
+- **Auth only at the gateway**: LiteLLM keys guard models, MCP and A2A, but agent-service (9999 dev port) and the backend are unauthenticated.
+- **Single-node platform**: the Langfuse compose setup has no HA or backups; production needs the Helm chart or managed ClickHouse and S3.

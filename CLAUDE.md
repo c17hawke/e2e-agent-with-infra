@@ -1,6 +1,14 @@
 # CLAUDE.md
 
-A multi-service agent system. A FastAPI **backend** calls an **agent-service** over A2A. The agent service runs an orchestrator (LangChain `create_agent`) that routes questions to a RAG agent (LangGraph `StateGraph`) and a web-search agent (`create_agent`). Both get their data through MCP servers: **knowledge-mcp** (FastMCP over pgvector, OpenAI `text-embedding-3-small`) and **web-search-mcp** (FastMCP over Tavily). Chat models run on Groq (`langchain-groq`). Each service lives in its own folder under `services/`.
+A multi-service agent system. A FastAPI **backend** calls an **agent-service** over A2A. The agent service runs an orchestrator (LangChain `create_agent`) that routes questions to a RAG agent (LangGraph `StateGraph`) and a web-search agent (`create_agent`). Both get their data through MCP servers: **knowledge-mcp** (FastMCP over pgvector) and **web-search-mcp** (FastMCP over Tavily). Each service lives in its own folder under `services/`.
+
+Platform (third-party, under `infra/`, pulled in by the root compose with `include:`):
+- **LiteLLM** (`infra/litellm`) is the AI gateway for all traffic:
+  - chat models as aliases `orchestrator-llm` / `worker-llm` (Groq upstream)
+  - embeddings `text-embedding-3-small` (OpenAI upstream)
+  - the MCP servers at `/mcp/<server>`
+  - the agent at `/a2a/nimbus-assistant`
+- **Langfuse v4** (`infra/langfuse`, org *Demo-org*, project *Project-One*) does tracing and prompt management. It stores data in `platform-postgres`, `redis`, ClickHouse and SeaweedFS (S3).
 
 ## Hard rules
 
@@ -13,6 +21,8 @@ A multi-service agent system. A FastAPI **backend** calls an **agent-service** o
   - `langgraph.checkpoint.memory.InMemorySaver`
   - `langchain_postgres.PGVector`
 - Treat `message.text` as a property, not a method.
+- **Every LLM, embedding, MCP and A2A call goes through LiteLLM.** Services use OpenAI-compatible clients (`langchain-openai`) pointed at `LITELLM_BASE_URL` with a LiteLLM key, and only gateway aliases as model names. Never add a provider SDK (`langchain-groq`, ...) or provider key to a service; add the model to `infra/litellm/config.yaml` instead.
+- **Langfuse is optional at runtime and in tests.** Tracing and prompts degrade to no-ops / built-in defaults when its keys are unset, and must never fail a request. New prompts go in `agent_service/prompts.py` (`DEFAULT_PROMPTS`, used as the Langfuse fallback) and are created by `seed-prompts`.
 - **Keep the docs in step.** After a spec or design change, update `docs/specs.md` in the same task, and `docs/risk.md` if a risk changed. After a major infra, architecture or flow change, use the `update-hld` skill (`.claude/skills/update-hld`). `docs/setup.md` must follow setup steps, env vars and infra.
 
 ## Commands
@@ -20,7 +30,8 @@ A multi-service agent system. A FastAPI **backend** calls an **agent-service** o
 The full setup guide is in `docs/setup.md`.
 
 ```bash
-docker compose up -d --build            # pgvector, knowledge-mcp, web-search-mcp, agent-service, backend
+docker compose up -d --build            # app services + LiteLLM (:4000) + Langfuse (:3000) and their stores
+docker compose run --rm seed-prompts    # create missing agent prompts in Langfuse (label "production")
 docker compose run --rm ingest          # (re)load knowledge-mcp/data/*.md into pgvector "nimbus_docs"
 curl -X POST localhost:8080/chat -H 'content-type: application/json' -d '{"message":"Who is the CTO?"}'
 
@@ -28,7 +39,7 @@ curl -X POST localhost:8080/chat -H 'content-type: application/json' -d '{"messa
 uv sync
 uv run pytest                           # offline tests: fakes, no keys / DB / network
 uv run ruff check . && uv run ruff format .   # shared config: ruff.toml at the repo root
-uv run chat ["question"]                # agent-service: orchestrator REPL (needs the MCP servers reachable)
+uv run chat ["question"]                # agent-service: orchestrator REPL (needs LiteLLM reachable)
 uv run backend-client "question"        # backend: ask the agent service over A2A
 ```
 
@@ -36,18 +47,22 @@ uv run backend-client "question"        # backend: ask the agent service over A2
 
 | Service | Role |
 |---|---|
+| `infra/platform` | `platform-postgres` (databases `langfuse`, `litellm`; created by `initdb/`) and `redis` (Langfuse queues, LiteLLM router state). |
+| `infra/langfuse` | `langfuse-web` (:3000, headless init of org/project/keys/user from `LANGFUSE_INIT_*`), `langfuse-worker`, `clickhouse`, `seaweedfs` (S3 on :8333) + one-shot `seaweedfs-init` (bucket). |
+| `infra/litellm` | `litellm` (:4000) and `config.yaml`: `model_list` aliases, `router_settings` (retries, fallbacks, Redis), `callbacks: ["langfuse_otel"]`, `mcp_servers`, `agents`. |
 | `services/pgvector` | `pgvector/pgvector:pg17` image plus an init script that creates the `vector` extension. Host port 5433. |
 | `services/knowledge-mcp` | FastMCP server (`/mcp`, `/health`) with the tool `search_knowledge_base(query, k)`. Owns `data/*.md`, embeddings and pgvector access. `ingest.py` splits markdown (headers, then 800/100) and loads it with deterministic ids. `uv run ingest` / `docker compose run --rm ingest`. |
 | `services/web-search-mcp` | FastMCP server (`/mcp`, `/health`) with the tool `web_search(query, max_results)` over Tavily. Owns `TAVILY_API_KEY`. |
-| `services/agent-service` | `a2a/server.py` serves the orchestrator over A2A JSON-RPC (agent card at `/.well-known/agent-card.json`); `a2a/executor.py` maps the A2A `context_id` to the LangGraph `thread_id`. `agents/` holds the orchestrator (`build_orchestrator`, `make_graph` for `langgraph.json`), the RAG graph (`build_rag_graph`: rewrite_query, retrieve, grade_documents, generate or not_found) and the web agent (`build_web_agent`). `mcp_tools.py` adapts the MCP servers (`McpRetriever`, `build_web_search_tool`). `llm.py`: `get_chat_model("orchestrator" \| "worker")` on Groq, `message_text()` strips `<think>` blocks. |
-| `services/backend` | FastAPI: `POST /chat`, `POST /chat/stream` (SSE), `GET /health`. `agent_client.py` is the only code that talks to the agent service. |
+| `services/agent-service` | `a2a/server.py` serves the orchestrator over A2A JSON-RPC (agent card at `/.well-known/agent-card.json`); `a2a/executor.py` maps the A2A `context_id` to the LangGraph `thread_id`. `agents/` holds the orchestrator (`build_orchestrator`, `make_graph` for `langgraph.json`), the RAG graph (`build_rag_graph`: rewrite_query, retrieve, grade_documents, generate or not_found) and the web agent (`build_web_agent`). `mcp_tools.py` adapts the MCP servers via the gateway (`McpRetriever`, `build_web_search_tool`; resolves gateway-prefixed tool names such as `knowledge_mcp-search_knowledge_base`). `llm.py`: `get_chat_model("orchestrator" \| "worker")` returns a `GatewayChatModel` (`ChatOpenAI` that adds the run's Langfuse session metadata to each request); `message_text()` strips `<think>` blocks. `tracing.py`: `trace_run()` makes one Langfuse trace per run (root `nimbus-assistant` observation with input/output, session = A2A context id) and the LangChain `CallbackHandler`. `prompts.py`: `PromptProvider` (Langfuse, label `production`, 60 s cache) / `StaticPromptProvider`, `system_prompt_middleware` for `create_agent`, `with_prompt` links generations to prompt versions. `seed_prompts.py`: `uv run seed-prompts`. |
+| `services/backend` | FastAPI: `POST /chat`, `POST /chat/stream` (SSE), `GET /health`. `agent_client.py` is the only code that talks to the agent service (in compose via the LiteLLM A2A gateway, with `AGENT_SERVICE_API_KEY`; handles streamed events and a single final `Task`). |
 
 ## Conventions
 
-- Every builder accepts injected `model` / `retriever` / `tools` / sub-graphs / clients. Tests use this with `FakeMessagesListChatModel` (sub-classed with a no-op `bind_tools` for `create_agent`), a fake retriever with `ainvoke`, in-process FastMCP servers, and a fake `AgentClient`. Keep new code injectable the same way.
+- Every builder accepts injected `model` / `retriever` / `tools` / `prompts` / sub-graphs / clients. Tests use this with `FakeMessagesListChatModel` (sub-classed with a no-op `bind_tools` for `create_agent`), a fake retriever with `ainvoke`, in-process FastMCP servers, a fake `AgentClient`, and fake Langfuse clients. `tests/conftest.py` in agent-service disables Langfuse for every test, so tests never reach it even when `.env` has its keys. Keep new code injectable the same way.
 - The RAG graph and the sub-agent tools are async because MCP calls are async: use `ainvoke` / `astream`.
 - If you change `EMBEDDING_MODEL` (in `knowledge_mcp/config.py`), re-run ingest: stored vectors from another model can't be compared with new ones (and `text-embedding-3-small` vectors have 1536 dimensions).
-- Network clients (Groq, Postgres, Tavily, OpenAI) are created only when a builder runs with no injected dependency, so importing modules stays side-effect free apart from `load_dotenv`.
+- Network clients (LiteLLM, Langfuse, Postgres, Tavily) are created only when a builder runs with no injected dependency, so importing modules stays side-effect free apart from `load_dotenv`.
 - Each service loads the repo-root `.env` for local runs (never overriding real environment variables). In compose, each service receives only the variables it needs.
 - The knowledge-base content in `services/knowledge-mcp/data/` is fictional. After you change it, re-run ingest.
-- Ruff settings: `ruff.toml` at the repo root (line length 100, rules E, F, I, UP, B).
+- Ruff settings: `ruff.toml` at the repo root (line length 100, rules E, F, I, UP, B; `src = ["services/*/src"]` so each service's package sorts as first-party).
+- Platform images are pinned (`LANGFUSE_IMAGE_TAG`, `LITELLM_IMAGE_TAG`, `SEAWEEDFS_IMAGE_TAG`, ClickHouse in its compose file). LiteLLM's config schema for `mcp_servers` / `agents` changes between versions: re-check `config.yaml` when bumping it.
