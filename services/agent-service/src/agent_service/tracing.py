@@ -74,6 +74,11 @@ class RunTrace:
         if self.observation is not None:
             self.observation.update(level="ERROR", status_message=message)
 
+    def set_blocked(self, reason: str) -> None:
+        """A gateway guardrail blocked the run: a warning, not an error."""
+        if self.observation is not None:
+            self.observation.update(level="WARNING", status_message=f"guardrail_blocked: {reason}")
+
 
 @contextmanager
 def trace_run(

@@ -13,14 +13,45 @@ from a2a.helpers import (
 from a2a.server.agent_execution import AgentExecutor, RequestContext
 from a2a.server.events import EventQueue
 from a2a.types import TaskState
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, RemoveMessage
 
 from agent_service.config import get_memory_settings
 from agent_service.context import AgentContext, InvalidIdentityError
+from agent_service.guardrails import REFUSAL, guardrail_block_reason
 from agent_service.llm import message_text
 from agent_service.tracing import trace_run
 
 logger = logging.getLogger(__name__)
+
+
+async def _message_ids(agent, config: dict) -> set[str] | None:
+    """Ids of the messages already in the thread, or None if the agent keeps no state."""
+    if not hasattr(agent, "aget_state"):
+        return None
+    try:
+        state = await agent.aget_state(config)
+    except Exception:  # no checkpointer, or it is unavailable: nothing to roll back
+        return None
+    return {m.id for m in (state.values or {}).get("messages", []) if m.id}
+
+
+async def _rollback_turn(agent, config: dict, before: set[str] | None) -> None:
+    """Drop the messages a blocked turn added to the thread.
+
+    The checkpointer saves the user's message before the model call that the guardrail
+    rejects. If it stayed, every later turn would resend it and be blocked again.
+    """
+    if before is None:
+        return
+    try:
+        state = await agent.aget_state(config)
+        added = [
+            m.id for m in (state.values or {}).get("messages", []) if m.id and m.id not in before
+        ]
+        if added:
+            await agent.aupdate_state(config, {"messages": [RemoveMessage(id=i) for i in added]})
+    except Exception:
+        logger.warning("Could not roll back the blocked turn", exc_info=True)
 
 
 class OrchestratorExecutor(AgentExecutor):
@@ -68,6 +99,8 @@ class OrchestratorExecutor(AgentExecutor):
             return
 
         await status(TaskState.TASK_STATE_WORKING, "Thinking...")
+        thread = {"configurable": {"thread_id": ctx.thread_id(task.context_id)}}
+        before = await _message_ids(self.agent, thread)
         with self._trace(
             question,
             session_id=task.context_id,
@@ -79,7 +112,7 @@ class OrchestratorExecutor(AgentExecutor):
                 async for update in self.agent.astream(
                     {"messages": [{"role": "user", "content": question}]},
                     config={
-                        "configurable": {"thread_id": ctx.thread_id(task.context_id)},
+                        **thread,
                         "callbacks": run.callbacks,
                         "run_name": "orchestrator",
                     },
@@ -98,6 +131,14 @@ class OrchestratorExecutor(AgentExecutor):
                             else:
                                 final = message_text(msg)
             except Exception as e:
+                reason = guardrail_block_reason(e)
+                if reason is not None:
+                    # Policy block: the reason goes to logs and the trace, never to the user.
+                    logger.warning("Run blocked by guardrail: %s", reason)
+                    run.set_blocked(reason)
+                    await _rollback_turn(self.agent, thread, before)
+                    await status(TaskState.TASK_STATE_REJECTED, REFUSAL)
+                    return
                 logger.exception("Orchestrator run failed")
                 run.set_error(f"{type(e).__name__}: {e}")
                 await status(TaskState.TASK_STATE_FAILED, "The agent failed to answer. Try again.")
