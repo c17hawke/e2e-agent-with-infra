@@ -15,7 +15,7 @@ For the design see [HLD.md](HLD.md); for contracts see [specs.md](specs.md).
 | Python | 3.13 (uv installs it if missing) | `uv python list` |
 | openssl | any (to generate secrets) | `openssl version` |
 
-**Resources:** the full stack runs 13 containers. Give Docker Desktop at least **6 GB of RAM**: ClickHouse, Langfuse and LiteLLM use most of it.
+**Resources:** the full stack runs 15 containers. Give Docker Desktop at least **6 GB of RAM**: ClickHouse, Langfuse and LiteLLM use most of it.
 
 API keys:
 
@@ -45,6 +45,10 @@ Fill in every `<...>` placeholder. Generate secrets with `openssl rand -hex 32`.
 | `GROQ_MODEL_02` | `.env` | yes | litellm | Model behind the `worker-llm` alias (RAG and web sub-agents, e.g. `openai/gpt-oss-20b`) |
 | `OPENAI_API_KEY` | `.env` | yes | litellm | OpenAI key for embeddings |
 | `TAVILY_API_KEY` | `.env` | yes | web-search-mcp | Tavily API key |
+| `AGENT_REDIS_PASSWORD` | `.env` | yes | agent-redis, agent-service | Password of the agent's own Redis (conversation memory); compose refuses to start without it |
+| `CHECKPOINT_TTL_MINUTES`, `MEMORY_ENABLED`, `MEMORY_TTL_DAYS` | `.env` | no | agent-service, memory-mcp | Idle conversations expire after N minutes (default 10080 = 7 days; 0 = never); long-term memory on/off (default true); long-term memory expiry in days (0 = never) |
+| `DEFAULT_TENANT_ID`, `DEFAULT_USER_ID` | `.env` | no | backend, agent-service | Identity when the headers are missing (defaults `dev`, `anonymous`; `anonymous` gets no long-term memory) |
+| `MEMORY_LITELLM_API_KEY` | `infra/litellm/.env` | no | memory-mcp | Optional virtual key; unset = master key |
 | `CORS_ORIGINS`, `BACKEND_PORT` | `.env` | no | backend | Allowed browser origins (comma-separated); host port (default 8080) |
 | `PLATFORM_POSTGRES_PASSWORD` | `infra/platform/.env` | yes | platform-postgres, langfuse, litellm | Password of the platform Postgres (databases `langfuse` and `litellm`) |
 | `REDIS_AUTH` | `infra/platform/.env` | yes | redis, langfuse, litellm | Redis password |
@@ -86,7 +90,7 @@ The root `docker-compose.yml` only includes other compose files:
 | `infra/platform/compose.yml` | `platform-postgres` (Postgres 17, databases `langfuse` + `litellm`), `redis` |
 | `infra/langfuse/compose.yml` | `langfuse-web`, `langfuse-worker`, `clickhouse`, `seaweedfs` and the one-shot `seaweedfs-init`, which creates the `langfuse` bucket |
 | `infra/litellm/compose.yml` | `litellm`, configured by `infra/litellm/config.yaml` |
-| `services/compose.yml` | our services: `pgvector`, `knowledge-mcp`, `web-search-mcp`, `agent-service`, `backend`, and the one-shot `ingest` / `seed-prompts` (profile `tools`) |
+| `services/compose.yml` | our services: `pgvector`, `knowledge-mcp`, `memory-mcp`, `web-search-mcp`, `agent-redis` (Redis 8 for conversation checkpoints), `agent-service`, `backend`, and the one-shot `ingest` / `seed-prompts` (profile `tools`) |
 
 **Startup order** follows healthchecks:
 1. The datastores.
@@ -95,7 +99,7 @@ The root `docker-compose.yml` only includes other compose files:
 4. agent-service.
 5. backend.
 
-Data persists in named volumes: `pgdata`, `platform-pgdata`, `redis-data`, `clickhouse-*` and `seaweedfs-data`.
+Data persists in named volumes: `pgdata`, `agent-redis-data`, `platform-pgdata`, `redis-data`, `clickhouse-*` and `seaweedfs-data`.
 
 | Service | URL |
 |---|---|
@@ -112,11 +116,11 @@ The MCP servers, ClickHouse, Redis and the platform Postgres are reachable only 
 
 ```bash
 docker compose --profile tools build   # after code changes: up --build skips these one-shot jobs
-docker compose run --rm seed-prompts   # creates the 5 agent prompts in Langfuse (label "production")
+docker compose run --rm seed-prompts   # creates the 6 agent prompts (including `orchestrator-memory`) in Langfuse (label "production")
 docker compose run --rm ingest         # embeds the corpus through LiteLLM into pgvector
 ```
 
-`seed-prompts` only creates prompts that don't exist yet, so it never overwrites edits made in the Langfuse UI. `--force` pushes the built-in defaults as a new version. Without seeding, the agent uses the same defaults built into the code (`agent_service/prompts.py`).
+If you upgraded from a version without memory, re-run `seed-prompts` once to create `orchestrator-memory`. An existing `pgdata` volume does not re-run `initdb`, so memory-mcp creates the `memorydb` database itself at startup. `seed-prompts` only creates prompts that don't exist yet, so it never overwrites edits made in the Langfuse UI. `--force` pushes the built-in defaults as a new version. Without seeding, the agent uses the same defaults built into the code (`agent_service/prompts.py`).
 
 `ingest` reads the fictional Nimbus Robotics documents in `services/knowledge-mcp/data/*.md`, splits them, embeds them with `text-embedding-3-small` (through the gateway) and stores them in the pgvector collection `nimbus_docs`:
 
@@ -130,10 +134,14 @@ Re-running recreates the collection. Run it again whenever you edit the data or 
 
 ```bash
 curl -X POST http://localhost:8080/chat -H "content-type: application/json" \
+  -H 'X-Tenant-Id: acme' -H 'X-User-Id: alice' \
   -d '{"message": "Who is the CTO of Nimbus Robotics?"}'
 # -> {"answer": "...", "conversation_id": "<id>"}   reuse the id to continue the conversation
+# Without the two headers the request runs as DEFAULT_TENANT_ID / DEFAULT_USER_ID (anonymous: no long-term memory).
+# In production an auth proxy must set these headers and strip any sent by clients.
 
 curl -N -X POST http://localhost:8080/chat/stream -H "content-type: application/json" \
+  -H 'X-Tenant-Id: acme' -H 'X-User-Id: alice' \
   -d '{"message": "What is the latest LangGraph release?"}'
 # -> event: status ... event: answer ... event: done
 ```
@@ -144,16 +152,25 @@ curl -N -X POST http://localhost:8080/chat/stream -H "content-type: application/
 | "What is the latest LangGraph release?" | web-search-mcp |
 | "Compare Nimbus Cloud's uptime SLA with AWS EC2's SLA." | both |
 
+**Check memory** (add the `-H 'X-Tenant-Id: acme' -H 'X-User-Id: <user>'` headers to each call):
+
+1. As `alice`, send "My name is Alice" and note the `conversation_id`. Run `docker compose restart agent-service`, then ask "what's my name?" with the same id: it answers Alice (conversation memory survives a restart).
+2. Send the same `conversation_id` as `bob`: the name is not known (threads are scoped by user).
+3. As `alice`, send "I prefer answers in bullet points", then start a new conversation: answers use bullets. As `bob`, they do not (long-term memory).
+4. Stop memory-mcp (`docker compose stop memory-mcp`): chat still works, without memories.
+
+If every user seems to share memories, the gateway is probably dropping the A2A metadata: call agent-service directly (port 9999) to compare (see `docs/risk.md`).
+
 **See it in Langfuse** (http://localhost:3000, project *Project-One*):
 
 - **Tracing:** each request is one trace named `nimbus-assistant`. Its input is the question and its output is the answer. Underneath it sit the orchestrator, tool calls, RAG graph nodes and every LLM generation. The trace's session ID is the conversation ID, so **Sessions** shows a whole conversation, including the gateway's own `chat <model>` generations with token cost.
-- **Prompts:** the five prompts are listed under **Prompts**, and RAG generations link to the prompt version that produced them. Edit a prompt and promote the new version to `production`: the agent picks it up within 60 s, with no restart.
+- **Prompts:** the six prompts are listed under **Prompts**, and RAG generations link to the prompt version that produced them. Edit a prompt and promote the new version to `production`: the agent picks it up within 60 s, with no restart.
 
 **Call the gateway directly** (`$KEY` = your master or virtual key):
 
 ```bash
 curl http://localhost:4000/v1/models -H "Authorization: Bearer $KEY"        # orchestrator-llm, worker-llm, text-embedding-3-small
-curl http://localhost:4000/v1/mcp/server -H "Authorization: Bearer $KEY"    # knowledge_mcp, web_search_mcp
+curl http://localhost:4000/v1/mcp/server -H "Authorization: Bearer $KEY"    # knowledge_mcp, web_search_mcp, memory_mcp
 curl http://localhost:4000/a2a/nimbus-assistant/.well-known/agent-card.json -H "Authorization: Bearer $KEY"
 cd services/backend && uv run backend-client --url http://localhost:4000/a2a/nimbus-assistant --api-key $KEY "Who is the CEO?"
 ```
@@ -170,7 +187,7 @@ uv run ruff check . && uv run ruff format .                # config: ruff.toml a
 ```
 
 To run a service from source:
-1. Start the platform and the data: `docker compose up -d litellm langfuse-web pgvector knowledge-mcp web-search-mcp`.
+1. Start the platform and the data: `docker compose up -d litellm langfuse-web pgvector knowledge-mcp web-search-mcp memory-mcp` (the agent uses in-process conversation memory unless you set `CHECKPOINT_BACKEND=redis` and `AGENT_REDIS_URL`).
 2. Set the "outside docker" variables from `.env.example`: `LITELLM_BASE_URL=http://localhost:4000`, `LITELLM_API_KEY`, `LANGFUSE_BASE_URL=http://localhost:3000`, `LANGFUSE_PUBLIC_KEY` / `_SECRET_KEY`.
 3. Run `uv run agent-service`, or `uv run chat "question"` in `services/agent-service`, which talks to the agent directly and is traced too.
 
@@ -187,10 +204,11 @@ curl -X POST http://localhost:4000/key/generate -H "Authorization: Bearer $LITEL
   -H "content-type: application/json" \
   -d '{"key_alias": "agent-service", "models": ["orchestrator-llm", "worker-llm"]}'
 # knowledge-mcp: {"key_alias": "knowledge-mcp", "models": ["text-embedding-3-small"]}
+# memory-mcp:    {"key_alias": "memory-mcp", "models": ["text-embedding-3-small"]}
 # backend:       {"key_alias": "backend"}
 ```
 
-Put the returned keys in `infra/litellm/.env` as `AGENT_LITELLM_API_KEY`, `KNOWLEDGE_LITELLM_API_KEY` and `BACKEND_LITELLM_API_KEY`, then run `docker compose up -d`. To restrict which MCP servers and agents a key may use, edit the key in the admin UI (`/ui`, *Virtual Keys*). The API field names change between LiteLLM versions, so check the docs for your pinned version.
+Put the returned keys in `infra/litellm/.env` as `AGENT_LITELLM_API_KEY`, `KNOWLEDGE_LITELLM_API_KEY`, `MEMORY_LITELLM_API_KEY` and `BACKEND_LITELLM_API_KEY`, then run `docker compose up -d`. To restrict which MCP servers and agents a key may use, edit the key in the admin UI (`/ui`, *Virtual Keys*). The API field names change between LiteLLM versions, so check the docs for your pinned version.
 
 ## Changing models or providers
 
@@ -213,6 +231,8 @@ Edit `infra/litellm/config.yaml` and restart the gateway (`docker compose restar
 | 401 from LiteLLM | The service's LiteLLM key is wrong or lacks access to the model, MCP server or agent. |
 | Dimension mismatch after changing the embedding model | Re-run ingest to rebuild the collection. |
 | `port is already allocated` | Another program uses a host port. Set `BACKEND_PORT`, `LANGFUSE_PORT`, `LITELLM_PORT` or `SEAWEEDFS_S3_PORT`. |
+| `AGENT_REDIS_PASSWORD` is required | Set it in the root `.env` (`openssl rand -hex 32`). |
+| memory-mcp fails locally on Windows with an event-loop error | It switches to a selector event loop in `main()`; run it with `uv run memory-mcp`, not through another launcher. |
 | `Connection refused` on port 5433 | Docker isn't running, or pgvector isn't started. |
 
 ## Reset everything

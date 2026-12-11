@@ -4,11 +4,12 @@ A multi-service agent system built with **LangGraph 1.x**, **LangChain 1.x**, **
 
 | Service | What it does |
 |---|---|
-| [`services/backend`](services/backend) | FastAPI chat API (`/chat`, `/chat/stream` SSE). Talks to the agent over A2A, through the gateway. |
-| [`services/agent-service`](services/agent-service) | Orchestrator, RAG graph and web agent, served over **A2A**. Traced in Langfuse; prompts managed in Langfuse. |
+| [`services/backend`](services/backend) | FastAPI chat API (`/chat`, `/chat/stream` SSE). Reads `X-Tenant-Id` / `X-User-Id` and talks to the agent over A2A, through the gateway. |
+| [`services/agent-service`](services/agent-service) | Orchestrator, RAG graph and web agent, served over **A2A**. Traced in Langfuse; prompts managed in Langfuse. Conversations are checkpointed in its own Redis (`agent-redis`). |
 | [`services/knowledge-mcp`](services/knowledge-mcp) | FastMCP server over pgvector (`text-embedding-3-small` via the gateway), plus the ingest job and the fictional *Nimbus Robotics* corpus. |
+| [`services/memory-mcp`](services/memory-mcp) | FastMCP server for per-user long-term agent memory (LangGraph store on pgvector, embeddings via the gateway). |
 | [`services/web-search-mcp`](services/web-search-mcp) | FastMCP server over Tavily web search. |
-| [`services/pgvector`](services/pgvector) | Postgres 17 with the `vector` extension. |
+| [`services/pgvector`](services/pgvector) | Postgres 17 with the `vector` extension (databases `vectordb` and `memorydb`). |
 | [`infra/litellm`](infra/litellm) | LiteLLM gateway: all chat and embedding models (Groq, OpenAI), both MCP servers and the A2A agent, with keys, retries and spend. |
 | [`infra/langfuse`](infra/langfuse) | Langfuse v4 (org *Demo-org*, project *Project-One*): tracing and prompt management, on ClickHouse and SeaweedFS (S3). |
 | [`infra/platform`](infra/platform) | Postgres (Langfuse + LiteLLM databases) and Redis. |
@@ -21,6 +22,8 @@ flowchart LR
     A -- "LLM + MCP" --> G
     G -- MCP --> K[knowledge-mcp] --> P[(pgvector)]
     G -- MCP --> W[web-search-mcp] --> T[Tavily]
+    G -- MCP --> M[memory-mcp] --> P
+    A --> R[(agent-redis)]
     G --> L[Groq / OpenAI]
     A -. traces, prompts .-> LF[Langfuse]
     G -. traces, cost .-> LF
@@ -33,13 +36,14 @@ Design: [docs/HLD.md](docs/HLD.md) · Contracts: [docs/specs.md](docs/specs.md) 
 > Full guide with prerequisites, environment variables and troubleshooting: **[docs/setup.md](docs/setup.md)**.
 
 ```bash
-cp .env.example .env                    # provider keys (Groq, OpenAI, Tavily)
+cp .env.example .env                    # provider keys (Groq, OpenAI, Tavily) and AGENT_REDIS_PASSWORD
 for d in platform langfuse litellm; do cp infra/$d/.env.example infra/$d/.env; done  # generate the secrets
 docker compose up -d --build            # wait until `docker compose ps` shows everything healthy
 docker compose run --rm seed-prompts    # create the agent prompts in Langfuse
 docker compose run --rm ingest          # load the knowledge base (first time, or after editing data)
 
 curl -X POST http://localhost:8080/chat -H "content-type: application/json" \
+  -H "X-Tenant-Id: acme" -H "X-User-Id: alice" \
   -d '{"message": "Who is the CTO of Nimbus Robotics?"}'
 ```
 
@@ -52,7 +56,7 @@ Example questions: "How many PTO days can I carry over?" (knowledge base), "What
 | LiteLLM gateway (API, admin UI `/ui`) | http://localhost:4000 (`/v1/...`, `/mcp/<server>`, `/a2a/nimbus-assistant`) |
 | A2A agent, direct (dev) | http://localhost:9999/.well-known/agent-card.json |
 
-Pass the returned `conversation_id` back to continue a conversation; in Langfuse it is the session ID. Conversations are kept in memory and only the gateway checks keys, so run one agent-service replica on a private network (see [docs/risk.md](docs/risk.md)).
+Pass the returned `conversation_id` back to continue a conversation; in Langfuse it is the session ID. Conversations persist in Redis (idle expiry 7 days), and per-user long-term memory is keyed by the two identity headers. Only the gateway checks keys: the headers are trusted, so put an auth proxy in front of the backend and keep the rest on a private network (see [docs/risk.md](docs/risk.md)).
 
 ## Development
 
