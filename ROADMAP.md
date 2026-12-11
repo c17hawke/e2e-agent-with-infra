@@ -65,7 +65,7 @@ Goal: a Streamlit UI that demos and administers the stack without becoming the p
 - [x] All pre-canned inputs in `presets.py`; offline `AppTest` tests with fake clients
 - [x] Compose service (:8501), `FRONTEND_LITELLM_API_KEY`, `FRONTEND_PORT`; docs updated
 - [x] Image built; System page checked against the running stack
-- [ ] Commit `services/demo-frontend/` and the related doc changes
+- [x] Commit `services/demo-frontend/` and the related doc changes
 - [ ] Walk through the Chat, Memory and Scenarios pages against the full stack with real keys
 - [x] `ROADMAP.md` added and `docs/specs.md` expanded into a rebuild spec
 
