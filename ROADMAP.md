@@ -1,0 +1,113 @@
+# Roadmap
+
+Milestones that built this repo, and what comes next. Read it with [docs/specs.md](docs/specs.md): the spec says *what* the system is and how each part works, and this file says *in what order* it was built. The two together are enough to rebuild the project, with changes if you like. See the spec's **Rebuild guide**.
+
+**Updating this file**
+- Tick an item (`- [x]`) in the same task that finishes it. Add a dated line to the change log in `docs/specs.md` for spec or design changes.
+- New work goes in as unchecked items under an open milestone, or as a new milestone at the end. Don't renumber finished milestones.
+- Open items come from the risks marked *Open* in [docs/risk.md](docs/risk.md). When you close one, update its row there too.
+
+Legend: `- [x]` done · `- [ ]` planned · *(partial)* started but not finished
+
+---
+
+## Done
+
+### M0: Single-agent prototype
+Goal: one Python package that answers Nimbus Robotics questions from a knowledge base or the web.
+- [x] uv project, `.env.example`, `.gitignore`
+- [x] Orchestrator with "sub-agents as tools": RAG agent (LangGraph `StateGraph`) and web agent (`create_agent` + Tavily)
+- [x] Chat models on Groq; embeddings moved from local sentence-transformers to OpenAI `text-embedding-3-small` (image 12.4 GB → 644 MB)
+- [x] pgvector store and markdown ingest of the fictional knowledge base
+- [x] A2A server (client, executor, server) and Dockerfile + compose
+- [x] First docs: README, setup guide, HLD, references; `update-hld` skill
+
+### M1: Multi-service split
+Goal: one folder, uv project, Dockerfile and test suite per service, talking only over the network.
+- [x] Shared `ruff.toml` at the repo root
+- [x] `services/pgvector`: Postgres 17 + `vector` extension (init scripts)
+- [x] `services/knowledge-mcp`: FastMCP `search_knowledge_base` + `ingest` job (header split, 800/100 chunks, deterministic ids)
+- [x] `services/web-search-mcp`: FastMCP `web_search` over Tavily
+- [x] `services/backend`: FastAPI `POST /chat`, `POST /chat/stream` (SSE), `GET /health`; speaks only A2A
+- [x] `services/agent-service`: orchestrator over A2A, async MCP adapters (`McpRetriever`, web search tool)
+- [x] Root compose for the multi-service layout; specs and risk docs; HLD rewritten for four services
+
+### M2: Platform: AI gateway and observability
+Goal: every LLM, embedding, MCP and A2A call goes through one gateway, and every run is traced.
+- [x] `infra/platform`: platform Postgres (databases `langfuse`, `litellm`) and Redis
+- [x] `infra/langfuse`: self-hosted Langfuse v4 (web, worker, ClickHouse, SeaweedFS S3, headless init)
+- [x] `infra/litellm`: aliases `orchestrator-llm` / `worker-llm` / `text-embedding-3-small`, retries and fallbacks, MCP servers, A2A agent `nimbus-assistant`
+- [x] agent-service calls models and MCP through LiteLLM; `langchain-groq` removed
+- [x] One Langfuse trace per run (session = A2A context id)
+- [x] Prompts managed in Langfuse (label `production`) with built-in fallbacks; `seed-prompts` job
+- [x] knowledge-mcp embeds through the gateway; backend calls the agent through the LiteLLM A2A gateway
+- [x] Verified end to end: 13 containers healthy, prompts seeded, 22 chunks ingested, KB and web answers, traces in Langfuse
+
+### M3: Config and compose hygiene
+Goal: each platform folder owns its secrets; the root compose only includes other files.
+- [x] `infra/{platform,langfuse,litellm}/.env.example`, with each folder's own secrets
+- [x] Our services moved to `services/compose.yml`; each include reads only the `.env` files it needs
+- [x] Documented the tools profile (`docker compose --profile tools build`)
+
+### M4: Memory and multi-tenancy
+Goal: durable conversations and per-user long-term memory, isolated by tenant and user.
+- [x] `services/memory-mcp`: `save_memory`, `search_memories`, `list_memories`, `delete_memory`, `forget_user` over LangGraph `AsyncPostgresStore` (pgvector index, `memorydb`), optional TTL
+- [x] pgvector creates the `memorydb` database on first start
+- [x] Backend reads `X-Tenant-Id` / `X-User-Id` and sends them as A2A metadata
+- [x] Durable conversations: `agent-redis` (Redis 8) checkpointer with TTL; `thread_id = <tenant>:<user>:<contextId>`; `SummarizationMiddleware`
+- [x] Orchestrator: `MemoryRecallMiddleware` (top 5 per turn) + `remember` / `recall` tools; `orchestrator-memory` prompt
+- [x] Compose adds `memory-mcp` and `agent-redis`; `memory_mcp` registered in LiteLLM
+- [x] Docs: HLD, specs, risks, references, setup, README, CLAUDE.md
+
+### M5: Demo frontend *(partial)*
+Goal: a Streamlit UI that demos and administers the stack without becoming the product UI.
+- [x] `services/demo-frontend`: Chat (stream or blocking, identities, conversations), Memory (memory-mcp admin), Tools (raw MCP), Scenarios (isolation and memory scripts), System (health, agent card)
+- [x] All pre-canned inputs in `presets.py`; offline `AppTest` tests with fake clients
+- [x] Compose service (:8501), `FRONTEND_LITELLM_API_KEY`, `FRONTEND_PORT`; docs updated
+- [x] Image built; System page checked against the running stack
+- [ ] Commit `services/demo-frontend/` and the related doc changes
+- [ ] Walk through the Chat, Memory and Scenarios pages against the full stack with real keys
+- [x] `ROADMAP.md` added and `docs/specs.md` expanded into a rebuild spec
+
+---
+
+## Next
+
+### M6: Verification and security
+Goal: close the open trust gaps before anything leaves localhost.
+- [ ] Verify end to end that the LiteLLM A2A gateway forwards message metadata (`tenant_id`, `user_id`)
+- [ ] Auth proxy in front of the backend that sets `X-Tenant-Id` / `X-User-Id` and strips client copies
+- [ ] Per-service LiteLLM virtual keys with MCP access lists (no master key in services)
+- [ ] Scoped `FRONTEND_LITELLM_API_KEY` (the three MCP servers and the agent only)
+- [ ] Production compose profile without the 9999 (agent-service) and 5433 (pgvector) dev ports
+- [ ] Non-default pgvector credentials outside dev
+- [ ] Memory poisoning and PII review of the `orchestrator-memory` guidance; document the delete and forget flows
+
+### M7: Reliability and performance
+Goal: replica-safe agent and fewer, cheaper calls per question.
+- [ ] Move the A2A task store from `InMemoryTaskStore` to Redis or Postgres (`tasks/get` and resubscribe across replicas)
+- [ ] Reuse MCP sessions in `call_mcp_tool` instead of opening one per call
+- [ ] Cut the per-chunk grading cost (one batched or single-call grade instead of k calls)
+- [ ] HNSW index on the pgvector collection before the corpus passes a few thousand chunks
+- [ ] Load test through the backend (latency per hop, Groq rate limits)
+
+### M8: Observability privacy
+Goal: no raw PII stored in Langfuse.
+- [ ] `infra/otel-collector/`: OpenTelemetry Collector (contrib, pinned) with `redaction` + `transform` processors in front of Langfuse `/api/public/otel`
+- [ ] Point LiteLLM `LANGFUSE_OTEL_HOST` at the collector
+- [ ] Send agent-service spans to the collector and keep prompt REST calls on Langfuse
+- [ ] Phase 2: NER-based masking (Presidio) for names and addresses
+
+### M9: Cost and latency
+Goal: don't pay twice for the same answer.
+- [ ] LiteLLM response caching (`cache_params`, Redis) for embeddings and deterministic calls
+- [ ] Measure the cache hit rate and its effect on cost in Langfuse
+
+### M10: Production hardening
+Goal: run beyond a single dev machine.
+- [ ] CI: `ruff check`, `ruff format --check` and `pytest` per service on every PR
+- [ ] Evals: routing accuracy (KB, web or both) and RAG answer quality on a fixed question set, tracked in Langfuse
+- [ ] LiteLLM: 2+ replicas behind a load balancer (state is already in Postgres and Redis)
+- [ ] Langfuse: Helm chart or managed ClickHouse + S3, with backups
+- [ ] Backups for pgvector (`vectordb`, `memorydb`) and `agent-redis`
+- [ ] Image-tag upgrade checklist (LiteLLM `mcp_servers` / `agents` schema, Langfuse v4 API)
