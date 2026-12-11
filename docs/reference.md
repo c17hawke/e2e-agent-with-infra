@@ -21,7 +21,6 @@ MCP connects an agent to tools; A2A connects agents. They are complementary. The
 ## Agent as a separate service
 
 - [LangChain Agent Server](https://docs.langchain.com/langsmith/agent-server): the managed alternative to a custom service.
-- [Railway: deploy a LangGraph agent backend](https://railway.com/guides/langgraph-agent-backend): FastAPI-fronted agent with Postgres checkpoints.
 - [Hackernoon: separate AI agents from your application backend](https://hackernoon.com/agent-graph-engineering-part-2-how-to-separate-ai-agents-from-your-application-backend)
 - [LangChain forum: self-hosted multi-agent deployment](https://forum.langchain.com/t/how-should-i-deploy-a-self-hosted-multi-agent-system/3413): start with a single deployment.
 
@@ -44,6 +43,14 @@ Note: the migration guide was read in full. The other pages were only seen as we
 - [LiteLLM Langfuse OTEL v2 migration](https://docs.litellm.ai/docs/observability/langfuse_to_otel_v2_migration) and [OpenTelemetry v2](https://docs.litellm.ai/docs/observability/opentelemetry_v2): `callbacks: ["langfuse_otel"]`, `LITELLM_OTEL_V2`, `LANGFUSE_OTEL_HOST`, `LITELLM_OTEL_LANGFUSE_SPAN_SCOPE`, metadata fields (`session_id`, `trace_name`, `tags`).
 - [LiteLLM health endpoints](https://docs.litellm.ai/docs/proxy/health): unauthenticated `/health/liveliness` and `/health/readiness`.
 - [LiteLLM Docker quick start](https://docs.litellm.ai/docs/proxy/docker_quick_start) and [releases](https://github.com/BerriAI/litellm/releases): image `ghcr.io/berriai/litellm:<tag>` (non-root since v1.111), master and salt keys, pinned tag.
+
+## Agent memory
+
+- [LangChain: memory concepts](https://docs.langchain.com/oss/python/concepts/memory): short-term vs long-term memory, writing memories in the hot path vs in the background.
+- [LangGraph persistence](https://docs.langchain.com/oss/python/langgraph/persistence) and [add memory](https://docs.langchain.com/oss/python/langgraph/add-memory): checkpointers and stores (`AsyncRedisSaver`, `AsyncPostgresStore`), `setup()`, semantic index.
+- [Redis Iris](https://redis.io/iris/) and [Redis agent memory](https://redis.io/agent-memory/): managed offering; why it was not used.
+- [redis/agent-memory-server](https://github.com/redis/agent-memory-server): open-source (Apache-2.0) but deprecated per its README; not used.
+- [LiteLLM caching](https://docs.litellm.ai/docs/proxy/caching): cache types, for the future LLM response caching.
 
 ## Langfuse (self-hosted)
 

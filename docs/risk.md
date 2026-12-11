@@ -6,7 +6,12 @@ Update when a risk appears, changes or is resolved.
 |---|---|---|---|
 | RAG and web paths became async (`ainvoke`) | Sync callers of the graphs break | Builders stay injectable; all tests use `ainvoke`; CLI and executor use `astream` | Mitigated |
 | `fastmcp`, a2a-sdk 1.x, Langfuse SDK v5 and LiteLLM APIs differ from older examples | Code or config copied from blogs fails | Read the installed packages / running images before coding; pin via `uv.lock` and image tags | Mitigated |
-| Conversation memory and A2A task state are in memory (`InMemorySaver`, `InMemoryTaskStore`) | A restart clears conversations; more than one replica breaks memory | Run one agent-service replica; move both to Postgres before scaling | Open |
+| Conversation memory is now in Redis (`agent-redis`), shared by replicas and kept across restarts. A2A task state is still in memory (`InMemoryTaskStore`) | `tasks/get` / resubscribe break with more than one replica; the backend streams in one request and never calls them, so its flow is fine | Move the task store to Redis/Postgres before exposing those calls | Open (checkpointer part resolved) |
+| Redis checkpoint durability (AOF `everysec`) | Up to about 1 s of writes lost on a crash | Acceptable for chat history; use `appendfsync always` if not | Accepted |
+| Identity headers (`X-Tenant-Id` / `X-User-Id`) are trusted | If the backend is exposed without an auth proxy, anyone can read another user's memories | Put an auth proxy in front that sets the headers and strips client copies; thread ids are also scoped by user | Open |
+| LiteLLM A2A gateway forwarding of message metadata is not verified end to end | If dropped, every user falls back to the `DEFAULT_*` identity and shares memory | Verify with the setup.md memory steps, or call agent-service directly; set `DEFAULT_USER_ID=anonymous` (no long-term memory) | Open |
+| Memory poisoning or personal data stored in long-term memory | Wrong or sensitive facts shape later answers | `orchestrator-memory` prompt guidance, `delete_memory` / `forget_user`, optional `MEMORY_TTL_DAYS` | Open |
+| memory-mcp trusts the tenant and user arguments of any caller that can reach `/mcp/memory_mcp` | A holder of a LiteLLM key with MCP access can read any user's memories | Per-service LiteLLM keys and MCP access lists (setup.md step 6) | Open |
 | LiteLLM is a single point of failure for every hop (LLM, embeddings, MCP, A2A) | Gateway down = whole system down | Healthcheck, `restart: unless-stopped`; for production run 2+ replicas behind a load balancer (state is already in Postgres + Redis) | Open |
 | No authentication on backend and agent-service | Anyone who can reach them can spend your quota; port 9999 bypasses the gateway's keys | Keep both on a private network; remove the 9999 port mapping in production; add auth in front of the backend | Open |
 | Dev defaults: all services use the LiteLLM master key; pgvector uses `postgres/postgres` | One leaked key = full gateway admin | Mint per-service virtual keys (`docs/setup.md` step 6); change passwords outside dev | Open |
@@ -15,7 +20,7 @@ Update when a risk appears, changes or is resolved.
 | More hops per question (backend, gateway, agent, gateway, MCP) | Higher latency; more failure points | Timeouts (backend 120 s, gateway 60 s per upstream call), retries 2, `worker-llm` fallback, clear 502/504 errors | Open |
 | Langfuse platform is single-node (one ClickHouse, one SeaweedFS, no backups) | Trace and prompt loss on disk failure | Fine for dev/demo; production: Langfuse Helm chart or managed ClickHouse + S3, and backups | Open |
 | Langfuse unavailable | No traces; prompts not refreshed | Tracing is optional and never fails a request; prompts fall back to built-in defaults | Mitigated |
-| Platform footprint (13 containers, about 6 GB RAM) | Slow or failing first start on small machines | Healthcheck start periods; documented RAM; datastores can be disabled only together with their tool | Open |
+| Platform footprint (15 containers, about 6 GB RAM) | Slow or failing first start on small machines | Healthcheck start periods; documented RAM; datastores can be disabled only together with their tool | Open |
 | `LITELLM_SALT_KEY` / `LANGFUSE_ENCRYPTION_KEY` lost or changed | Stored credentials become unreadable | Treat as permanent secrets; documented in `infra/litellm/.env.example` and `infra/langfuse/.env.example` | Open |
 | Secrets spread over four `.env` files | A missing or stale infra `.env` stops compose; a name set in two files resolves silently | Compose fails fast naming the variable or file; each secret is defined in one file only; root `.env` wins on clashes (documented in `docs/setup.md`) | Mitigated |
 | Agent card URL is fixed to `http://agent-service:9999` | Direct clients outside compose can't follow it | Use the gateway (it rewrites the card URL), or set `A2A_PUBLIC_URL` | Mitigated |
@@ -28,7 +33,7 @@ Update when a risk appears, changes or is resolved.
   - Every service has a healthcheck and `restart: unless-stopped`.
   - Observability is fail-open: tracing and prompt fetches never break a request.
 - *Still weak:*
-  - In-memory conversation and task state.
+  - In-memory A2A task state (conversations are in Redis now).
   - `call_mcp_tool` opens a new MCP session per call, so there's no connection reuse.
   - Grading makes one LLM call per retrieved chunk (k = 4), which multiplies latency and rate-limit pressure.
   - LiteLLM is a new single point of failure.
@@ -44,7 +49,7 @@ Update when a risk appears, changes or is resolved.
   - The same `config.py` pattern is copied in each service. That's acceptable at this size.
 
 **Scalability**
-- *Blocker:* agent-service can't run more than one replica until the checkpointer and task store move to Postgres.
+- agent-service can run several replicas for the backend flow (checkpoints are in Redis); only `tasks/get` / resubscribe need the task store moved out of memory.
 - LiteLLM scales horizontally with its shared Postgres and Redis.
 - Langfuse's compose deployment is single-node. Scale it with the Helm chart: SeaweedFS is its default store, and ClickHouse can be clustered or managed.
 - pgvector: add an HNSW index before the corpus grows past a few thousand chunks.
