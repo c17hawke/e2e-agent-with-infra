@@ -192,6 +192,31 @@ services:
       test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/health')"]
     restart: unless-stopped
 
+  demo-frontend:
+    # Streamlit demo UI (http://localhost:8501). Chat goes through the backend; the Memory and
+    # Tools pages and the agent card go through the LiteLLM gateway with the frontend's own key.
+    build: ./demo-frontend
+    container_name: e2e-demo-frontend
+    environment:
+      BACKEND_URL: http://backend:8000
+      LITELLM_BASE_URL: http://litellm:4000
+      FRONTEND_LITELLM_API_KEY: ${FRONTEND_LITELLM_API_KEY:-${LITELLM_MASTER_KEY}}
+      # Links opened by the browser, so host addresses.
+      BACKEND_PUBLIC_URL: http://localhost:${BACKEND_PORT:-8080}
+      LANGFUSE_URL: http://localhost:${LANGFUSE_PORT:-3000}
+      LITELLM_UI_URL: http://localhost:${LITELLM_PORT:-4000}/ui
+    ports:
+      - "${FRONTEND_PORT:-8501}:8501"
+    depends_on:
+      backend:
+        condition: service_healthy
+      litellm:
+        condition: service_healthy
+    healthcheck:
+      <<: *http-health
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8501/_stcore/health')"]
+    restart: unless-stopped
+
 volumes:
   pgdata:
   agent-redis-data:
