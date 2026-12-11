@@ -19,17 +19,27 @@ for _parent in Path(__file__).resolve().parents:
         load_dotenv(_parent / ".env", override=False)
         break
 
-DEFAULT_KNOWLEDGE_MCP_URL = "http://knowledge-mcp:8000/mcp"
-DEFAULT_WEB_SEARCH_MCP_URL = "http://web-search-mcp:8000/mcp"
+DEFAULT_LITELLM_BASE_URL = "http://litellm:4000"
+# Model aliases defined in infra/litellm/config.yaml (the gateway maps them to real providers).
+DEFAULT_ORCHESTRATOR_MODEL = "orchestrator-llm"
+DEFAULT_WORKER_MODEL = "worker-llm"
+# MCP server names registered in infra/litellm/config.yaml (`mcp_servers:`).
+KNOWLEDGE_MCP_SERVER = "knowledge_mcp"
+WEB_SEARCH_MCP_SERVER = "web_search_mcp"
 
 
 class ConfigError(RuntimeError):
     """Raised when a required environment variable is missing."""
 
 
-def _require(name: str) -> str:
+def _env(name: str) -> str:
     value = os.getenv(name, "").strip()
-    if not value or value.startswith("<"):
+    return "" if value.startswith("<") else value  # "<placeholder>" from .env.example = unset
+
+
+def _require(name: str) -> str:
+    value = _env(name)
+    if not value:
         raise ConfigError(
             f"Environment variable {name} is not set. Copy .env.example to .env and fill it in."
         )
@@ -38,20 +48,48 @@ def _require(name: str) -> str:
 
 @dataclass(frozen=True)
 class Settings:
-    groq_api_key: str
+    litellm_base_url: str
+    litellm_api_key: str
     orchestrator_model: str
     worker_model: str
     knowledge_mcp_url: str
     web_search_mcp_url: str
 
+    @property
+    def mcp_headers(self) -> dict[str, str]:
+        """Auth headers for MCP servers reached through the LiteLLM gateway."""
+        return {"x-litellm-api-key": f"Bearer {self.litellm_api_key}"}
+
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
+    base = (_env("LITELLM_BASE_URL") or DEFAULT_LITELLM_BASE_URL).rstrip("/")
     return Settings(
-        groq_api_key=_require("GROQ_API_KEY"),
-        orchestrator_model=_require("GROQ_MODEL_01"),
-        worker_model=_require("GROQ_MODEL_02"),
-        knowledge_mcp_url=os.getenv("KNOWLEDGE_MCP_URL", "").strip() or DEFAULT_KNOWLEDGE_MCP_URL,
-        web_search_mcp_url=os.getenv("WEB_SEARCH_MCP_URL", "").strip()
-        or DEFAULT_WEB_SEARCH_MCP_URL,
+        litellm_base_url=base,
+        litellm_api_key=_require("LITELLM_API_KEY"),
+        orchestrator_model=_env("ORCHESTRATOR_MODEL") or DEFAULT_ORCHESTRATOR_MODEL,
+        worker_model=_env("WORKER_MODEL") or DEFAULT_WORKER_MODEL,
+        knowledge_mcp_url=_env("KNOWLEDGE_MCP_URL") or f"{base}/mcp/{KNOWLEDGE_MCP_SERVER}",
+        web_search_mcp_url=_env("WEB_SEARCH_MCP_URL") or f"{base}/mcp/{WEB_SEARCH_MCP_SERVER}",
+    )
+
+
+@dataclass(frozen=True)
+class LangfuseSettings:
+    public_key: str
+    secret_key: str
+    base_url: str
+    environment: str
+
+
+def get_langfuse_settings() -> LangfuseSettings | None:
+    """Langfuse is optional: ``None`` when its keys are unset (tracing and prompts fall back)."""
+    public_key, secret_key = _env("LANGFUSE_PUBLIC_KEY"), _env("LANGFUSE_SECRET_KEY")
+    if not (public_key and secret_key):
+        return None
+    return LangfuseSettings(
+        public_key=public_key,
+        secret_key=secret_key,
+        base_url=_env("LANGFUSE_BASE_URL") or "http://langfuse-web:3000",
+        environment=_env("LANGFUSE_TRACING_ENVIRONMENT") or "development",
     )
