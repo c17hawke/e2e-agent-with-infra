@@ -114,3 +114,16 @@ Goal: run beyond a single dev machine.
 - [ ] Langfuse: Helm chart or managed ClickHouse + S3, with backups
 - [ ] Backups for pgvector (`vectordb`, `memorydb`) and `agent-redis`
 - [ ] Image-tag upgrade checklist (LiteLLM `mcp_servers` / `agents` schema, Langfuse v4 API)
+
+### M11: Guardrails and policies via the LiteLLM gateway
+Goal: every call that passes through the gateway is checked and limited centrally, so services need no guardrail code of their own. M8 keeps PII out of traces; this milestone keeps it away from the LLM provider and stops unsafe input and output. Check the `guardrails` schema and the supported modes against the pinned `LITELLM_IMAGE_TAG` before writing config.
+- [ ] `guardrails:` section in `infra/litellm/config.yaml`; record in specs which guardrails are `default_on` and which are applied per key or per request
+- [ ] PII masking before the provider: Presidio guardrail (`pre_call`, mask or block) with analyzer and anonymizer containers in a new `infra/presidio/` (shared with the M8 phase 2 NER masking)
+- [ ] Prompt-injection and jailbreak check on user input (`pre_call`)
+- [ ] Indirect prompt injection: guardrails on MCP tool results (Tavily web results, KB chunks, recalled memories) before they reach the model, where the pinned LiteLLM supports MCP guardrail modes; otherwise a checking step in agent-service
+- [ ] Output checks (`post_call`): content moderation, and no leaked secrets or keys in answers
+- [ ] Policies per virtual key and team (builds on the M6 per-service keys): allowed models and MCP servers, `max_budget`, `tpm_limit` / `rpm_limit`, and the guardrails each key must run
+- [ ] Failure behaviour: a blocked call returns a clear error that the backend and demo-frontend show to the user (no 500); decide fail-open or fail-closed when a guardrail backend is down
+- [ ] Guardrail results visible in Langfuse traces (blocked or masked, which rule matched)
+- [ ] Red-team question set (injection, PII, jailbreak) added to the M10 evals; demo-frontend Scenarios preset
+- [ ] Docs: specs (gateway policies section, env table), risk, setup, `update-hld`
