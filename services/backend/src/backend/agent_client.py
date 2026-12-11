@@ -42,6 +42,16 @@ class AgentTimeoutError(RuntimeError):
     """The agent service did not answer in time."""
 
 
+class AgentRejectedError(RuntimeError):
+    """The agent declined the request (a gateway guardrail blocked it).
+
+    The message is the agent's generic refusal; the reason is never sent to clients.
+    """
+
+
+REFUSAL = "Sorry, I can't help with that request."
+
+
 @dataclass(frozen=True)
 class AgentEvent:
     kind: Literal["status", "answer"]
@@ -88,6 +98,8 @@ class AgentClient:
                         text = get_stream_response_text(chunk)
                         if status.state == TaskState.TASK_STATE_FAILED:
                             raise AgentUnavailableError(text or "The agent failed to answer.")
+                        if status.state == TaskState.TASK_STATE_REJECTED:
+                            raise AgentRejectedError(text or REFUSAL)
                         if text:
                             yield AgentEvent("status", text)
                     elif chunk.HasField("artifact_update"):
@@ -96,9 +108,11 @@ class AgentClient:
                         # Non-streaming peers (or a gateway card without capabilities.streaming)
                         # answer with one final Task instead of incremental events.
                         task = chunk.task
+                        text = get_message_text(task.status.message)
                         if task.status.state == TaskState.TASK_STATE_FAILED:
-                            text = get_message_text(task.status.message)
                             raise AgentUnavailableError(text or "The agent failed to answer.")
+                        if task.status.state == TaskState.TASK_STATE_REJECTED:
+                            raise AgentRejectedError(text or REFUSAL)
                         texts = [get_artifact_text(a) for a in task.artifacts]
                         answer = "\n".join(t for t in texts if t) or answer
                 yield AgentEvent("answer", answer)

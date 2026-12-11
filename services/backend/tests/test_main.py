@@ -4,7 +4,12 @@ from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
-from backend.agent_client import AgentEvent, AgentTimeoutError, AgentUnavailableError
+from backend.agent_client import (
+    AgentEvent,
+    AgentRejectedError,
+    AgentTimeoutError,
+    AgentUnavailableError,
+)
 from backend.identity import Identity
 from backend.main import create_app
 
@@ -72,6 +77,21 @@ def test_stream_reports_errors_as_event():
         "/chat/stream", json={"message": "x"}
     )
     assert "event: error" in r.text and "502" in r.text
+
+
+def test_chat_maps_rejection_to_policy_blocked():
+    client = TestClient(create_app(FakeAgent(AgentRejectedError("Sorry, I can't help."))))
+    r = client.post("/chat", json={"message": "my card is 4111 1111 1111 1111"})
+    assert r.status_code == 422
+    assert r.json() == {"detail": "Sorry, I can't help.", "code": "policy_blocked"}
+
+
+def test_stream_reports_rejection_as_policy_blocked_event():
+    r = TestClient(create_app(FakeAgent(AgentRejectedError("Sorry.")))).post(
+        "/chat/stream", json={"message": "x"}
+    )
+    assert "event: error" in r.text
+    assert '{"status": 422, "detail": "Sorry.", "code": "policy_blocked"}' in r.text
 
 
 def test_health():

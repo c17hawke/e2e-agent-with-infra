@@ -90,3 +90,36 @@ def test_build_message_carries_identity_in_metadata():
     assert dict(msg.metadata) == {"tenant_id": "acme", "user_id": "u1"}
     assert msg.context_id == "ctx"
     assert not agent_client._build_message("hi", "ctx").HasField("metadata")
+
+
+def test_single_rejected_task_raises_rejected(monkeypatch):
+    from a2a.types import TaskState
+
+    from backend.agent_client import AgentRejectedError
+
+    _task_client(monkeypatch, TaskState.TASK_STATE_REJECTED, status_text="Sorry, no.")
+    with pytest.raises(AgentRejectedError, match="Sorry, no."):
+        asyncio.run(AgentClient("http://gw").ask("q", "ctx"))
+
+
+def test_streamed_rejection_raises_rejected_with_default_text(monkeypatch):
+    from a2a.types import StreamResponse, TaskState, TaskStatus, TaskStatusUpdateEvent
+
+    from backend.agent_client import REFUSAL, AgentRejectedError
+
+    class FakeClient:
+        async def send_message(self, request, context=None):
+            update = TaskStatusUpdateEvent(
+                task_id="t1",
+                context_id="ctx",
+                status=TaskStatus(state=TaskState.TASK_STATE_REJECTED),
+            )
+            yield StreamResponse(status_update=update)
+
+    async def fake_create_client(url, **kwargs):
+        return FakeClient()
+
+    monkeypatch.setattr(agent_client, "create_client", fake_create_client)
+    with pytest.raises(AgentRejectedError) as info:
+        asyncio.run(AgentClient("http://gw").ask("q", "ctx"))
+    assert str(info.value) == REFUSAL

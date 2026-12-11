@@ -2,6 +2,9 @@
 
 - POST /chat         -> {answer, conversation_id}
 - POST /chat/stream  -> Server-Sent Events: status*, answer, done (or error)
+
+A request a gateway guardrail blocked is answered with 422 and ``code: policy_blocked`` (the SSE
+``error`` event carries the same), with the agent's generic refusal as ``detail``.
 - GET  /health
 
 Both chat endpoints read the caller identity from the X-Tenant-Id / X-User-Id headers (set by an
@@ -17,12 +20,19 @@ from collections.abc import AsyncIterator
 
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
-from backend.agent_client import AgentClient, AgentTimeoutError, AgentUnavailableError
+from backend.agent_client import (
+    AgentClient,
+    AgentRejectedError,
+    AgentTimeoutError,
+    AgentUnavailableError,
+)
 from backend.config import get_settings
 from backend.identity import Identity, make_identity_dependency
 from backend.schemas import ChatRequest, ChatResponse
+
+POLICY_BLOCKED = "policy_blocked"
 
 
 def _sse(event: str, data: dict) -> str:
@@ -52,14 +62,20 @@ def create_app(agent: AgentClient | None = None) -> FastAPI:
     async def health() -> dict[str, str]:
         return {"status": "ok"}
 
-    @app.post("/chat", response_model=ChatResponse)
+    @app.post(
+        "/chat",
+        response_model=ChatResponse,
+        responses={422: {"description": "Declined by a guardrail (code: policy_blocked)"}},
+    )
     async def chat(
         req: ChatRequest,
         identity: Identity = Depends(get_identity),  # noqa: B008
-    ) -> ChatResponse:
+    ) -> ChatResponse | JSONResponse:
         conversation_id = req.conversation_id or str(uuid.uuid4())
         try:
             answer = await agent.ask(req.message, conversation_id, identity)
+        except AgentRejectedError as e:
+            return JSONResponse(status_code=422, content={"detail": str(e), "code": POLICY_BLOCKED})
         except AgentTimeoutError as e:
             raise HTTPException(status_code=504, detail=str(e)) from e
         except AgentUnavailableError as e:
@@ -78,6 +94,8 @@ def create_app(agent: AgentClient | None = None) -> FastAPI:
                 async for event in agent.stream(req.message, conversation_id, identity):
                     yield _sse(event.kind, {"text": event.text})
                 yield _sse("done", {"conversation_id": conversation_id})
+            except AgentRejectedError as e:
+                yield _sse("error", {"status": 422, "detail": str(e), "code": POLICY_BLOCKED})
             except AgentTimeoutError as e:
                 yield _sse("error", {"status": 504, "detail": str(e)})
             except AgentUnavailableError as e:
