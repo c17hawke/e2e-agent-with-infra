@@ -13,6 +13,7 @@ Current specifications and design decisions. Update this file after every spec o
 | web-search-mcp | `services/web-search-mcp` | 8000 | no | Tavily |
 | agent-service | `services/agent-service` | 9999 | 9999 (dev) | litellm (models + MCP), langfuse-web, the three MCP servers, agent-redis |
 | backend | `services/backend` | 8000 | 8080 (`BACKEND_PORT`) | agent-service (via litellm A2A) |
+| demo-frontend | `services/demo-frontend` (Streamlit) | 8501 | 8501 (`FRONTEND_PORT`) | backend (chat), litellm (MCP admin and tools, agent card) |
 | ingest (job) | same image as knowledge-mcp | none | no | pgvector, litellm. Profile `tools`. |
 | seed-prompts (job) | same image as agent-service | none | no | langfuse-web. Profile `tools`. |
 | litellm | `infra/litellm` (`ghcr.io/berriai/litellm:v1.113.2`) | 4000 | 4000 (`LITELLM_PORT`) | platform-postgres (db `litellm`), redis, Groq, OpenAI |
@@ -32,6 +33,7 @@ Current specifications and design decisions. Update this file after every spec o
 | web-search-mcp | `TAVILY_API_KEY` |
 | agent-service, seed-prompts | `LITELLM_BASE_URL`, `LITELLM_API_KEY` (from `AGENT_LITELLM_API_KEY`), `ORCHESTRATOR_MODEL`, `WORKER_MODEL`, optional `KNOWLEDGE_MCP_URL` / `WEB_SEARCH_MCP_URL` (default `{LITELLM_BASE_URL}/mcp/<server>`), `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_BASE_URL`, `LANGFUSE_TRACING_ENVIRONMENT`, `A2A_PUBLIC_URL`, `A2A_HOST`, `A2A_PORT`; memory: `CHECKPOINT_BACKEND` (`memory` default, `redis` in compose), `AGENT_REDIS_URL`, `CHECKPOINT_TTL_MINUTES` (default 10080, 0 = never), `MEMORY_ENABLED` (default true), `MEMORY_MCP_URL` (default `{LITELLM_BASE_URL}/mcp/memory_mcp`), `DEFAULT_TENANT_ID` (`dev`), `DEFAULT_USER_ID` (`anonymous`) |
 | backend | `AGENT_SERVICE_URL` (compose: `http://litellm:4000/a2a/nimbus-assistant`), `AGENT_SERVICE_API_KEY` (from `BACKEND_LITELLM_API_KEY`), `CORS_ORIGINS`, `AGENT_TIMEOUT_SECONDS` (default 120), `DEFAULT_TENANT_ID`, `DEFAULT_USER_ID`. Compose also reads `BACKEND_PORT` |
+| demo-frontend | `BACKEND_URL` (compose: `http://backend:8000`), `LITELLM_BASE_URL`, `FRONTEND_LITELLM_API_KEY` (default master key; local runs fall back to `LITELLM_API_KEY`), `AGENT_NAME` (default `nimbus-assistant`), `FRONTEND_TIMEOUT_SECONDS` (default 150), browser links `BACKEND_PUBLIC_URL`, `LANGFUSE_URL`, `LITELLM_UI_URL`. Compose also reads `FRONTEND_PORT` |
 | litellm | `LITELLM_MASTER_KEY`, `LITELLM_SALT_KEY`, `DATABASE_URL`, `GROQ_API_KEY`, `GROQ_MODEL_01` / `_02` (as `groq/<model>`), `OPENAI_API_KEY`, Redis, `LANGFUSE_PUBLIC_KEY` / `_SECRET_KEY`, `LANGFUSE_OTEL_HOST`, `LITELLM_OTEL_V2=true` |
 | langfuse-web / worker | `DATABASE_URL`, `SALT`, `ENCRYPTION_KEY`, `NEXTAUTH_SECRET`, `CLICKHOUSE_*`, `REDIS_*`, `LANGFUSE_S3_{EVENT_UPLOAD,MEDIA_UPLOAD,BATCH_EXPORT}_*` (SeaweedFS, path-style), `LANGFUSE_INIT_*` (org `demo-org`/Demo-org, project `project-one`/Project-One, keys, admin user) |
 
@@ -45,6 +47,13 @@ Compose reads the root `.env` (provider keys, app settings) plus, per include, `
 - `POST /chat/stream` same body; SSE events `status` (`{"text"}`, zero or more), `answer` (`{"text"}`), `done` (`{"conversation_id"}`), or `error` (`{"status", "detail"}`).
 - `GET /health` returns `{"status": "ok"}`.
 - `conversation_id` is the A2A `contextId`: same id and same user means same conversation memory.
+
+**Demo frontend** (Streamlit, `services/demo-frontend`; a demo and admin tool, not a product UI)
+- Chat goes only through the backend: `POST /chat/stream` (default) or `POST /chat`, with `X-Tenant-Id` / `X-User-Id` from the sidebar and the `conversation_id` the backend returned. Conversations are listed per identity for the browser session; the server keeps the history.
+- Memory page: memory-mcp `list_memories`, `search_memories`, `save_memory`, `delete_memory` and `forget_user`, through `{LITELLM_BASE_URL}/mcp/memory_mcp` (header `x-litellm-api-key`), for the sidebar identity.
+- Tools page: `search_knowledge_base` and `web_search` through `/mcp/knowledge_mcp` and `/mcp/web_search_mcp`, without an LLM.
+- System page: backend `/health`, LiteLLM `/health/liveliness`, and the agent card at `/a2a/<AGENT_NAME>/.well-known/agent-card.json` (`Authorization: Bearer`).
+- All pre-canned inputs (identities, prompts, memory and tool examples, scenarios) are in `demo_frontend/presets.py`.
 
 **Agent service (A2A 1.0, JSON-RPC)**
 - Agent card: `GET /.well-known/agent-card.json`. JSON-RPC endpoint: `/a2a/jsonrpc/`. Health: `GET /health`.
@@ -89,11 +98,13 @@ Compose reads the root `.env` (provider keys, app settings) plus, per include, `
 - Long-term memory is its own MCP service, so the backend (Postgres/pgvector today, chosen as durable and already deployed) can be swapped, for example for Mem0, without touching the agent. Rejected: Redis Iris (managed/commercial, Redis Cloud or self-managed Kubernetes only) and open-source `redis/agent-memory-server` (deprecated per its README; cannot confirm its LLM calls go through LiteLLM).
 - Identity is infrastructure-supplied (headers, then A2A metadata, then runtime context), never a model argument.
 - LLM response caching (LiteLLM `cache_params`) is a separate future concern.
+- The demo frontend is Streamlit (Python, no build step, native chat and status elements). It chats only through the backend; memory admin and raw tool calls go to the MCP servers through the gateway with its own key, because the backend has no admin API and must not grow one for a demo.
 
 ## Change log
 
 | Date | Change |
 |---|---|
+| 2026-12-11 | New `demo-frontend` (Streamlit, :8501): Chat (stream or blocking, identities, conversations), Memory (memory-mcp admin), Tools (raw MCP), Scenarios (scripted isolation and memory demos), System (health, agent card), with pre-canned inputs on every page. New `FRONTEND_LITELLM_API_KEY` and `FRONTEND_PORT`. Image built and healthy; System page checked against the running stack. |
 | 2026-12-11 | Memory and multi-tenancy: conversation checkpoints in `agent-redis` (TTL, summarization of long threads); new `memory-mcp` (LangGraph store on pgvector `memorydb`) registered in LiteLLM; orchestrator recalls and saves per-user memories (`orchestrator-memory` prompt); backend reads `X-Tenant-Id` / `X-User-Id` and sends them as A2A metadata; `thread_id` is `<tenant>:<user>:<contextId>`. Not yet verified end to end through the LiteLLM A2A gateway (metadata forwarding). |
 | 2026-12-11 | Platform secrets moved from the root `.env` to `infra/platform/.env`, `infra/langfuse/.env`, `infra/litellm/.env` (each with `.env.example`); our services moved from the root compose to `services/compose.yml`, so the root compose only includes. Verified end to end: all 13 containers healthy, gateway models/MCP/agent/embeddings, prompts seeded, 22 chunks ingested, KB and web answers through the backend, traces in Langfuse. |
 | 2026-12-11 | Added LiteLLM gateway (models, embeddings, MCP, A2A) and self-hosted Langfuse v4 (tracing, prompt management) with platform Postgres, Redis, ClickHouse and SeaweedFS. Backend, agent-service and knowledge-mcp now call through LiteLLM; `langchain-groq` removed. Verified with an isolated stack: headless init, model/MCP/agent registration, MCP tool listing and key auth through the gateway, A2A streaming through the gateway (to a 401 from Groq with dummy keys), traces with session, prompt links and gateway generations. |

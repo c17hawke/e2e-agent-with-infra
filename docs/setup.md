@@ -50,6 +50,7 @@ Fill in every `<...>` placeholder. Generate secrets with `openssl rand -hex 32`.
 | `DEFAULT_TENANT_ID`, `DEFAULT_USER_ID` | `.env` | no | backend, agent-service | Identity when the headers are missing (defaults `dev`, `anonymous`; `anonymous` gets no long-term memory) |
 | `MEMORY_LITELLM_API_KEY` | `infra/litellm/.env` | no | memory-mcp | Optional virtual key; unset = master key |
 | `CORS_ORIGINS`, `BACKEND_PORT` | `.env` | no | backend | Allowed browser origins (comma-separated); host port (default 8080) |
+| `FRONTEND_PORT` | `.env` | no | demo-frontend | Host port of the Streamlit demo UI (default 8501) |
 | `PLATFORM_POSTGRES_PASSWORD` | `infra/platform/.env` | yes | platform-postgres, langfuse, litellm | Password of the platform Postgres (databases `langfuse` and `litellm`) |
 | `REDIS_AUTH` | `infra/platform/.env` | yes | redis, langfuse, litellm | Redis password |
 | `LANGFUSE_SALT`, `LANGFUSE_NEXTAUTH_SECRET` | `infra/langfuse/.env` | yes | langfuse | Random secrets |
@@ -62,7 +63,7 @@ Fill in every `<...>` placeholder. Generate secrets with `openssl rand -hex 32`.
 | `LANGFUSE_IMAGE_TAG`, `SEAWEEDFS_IMAGE_TAG`, `LANGFUSE_PORT`, `SEAWEEDFS_S3_PORT` | `infra/langfuse/.env` | no | compose | Image pins (defaults `4`, `4.57`) and host ports (defaults 3000, 8333) |
 | `LITELLM_MASTER_KEY` | `infra/litellm/.env` | yes | litellm, all clients | Admin key for the gateway (starts with `sk-`). It is also the admin UI password. |
 | `LITELLM_SALT_KEY` | `infra/litellm/.env` | yes | litellm | Encrypts credentials stored in the LiteLLM DB. **Never change it** after first start. |
-| `AGENT_LITELLM_API_KEY`, `KNOWLEDGE_LITELLM_API_KEY`, `BACKEND_LITELLM_API_KEY` | `infra/litellm/.env` | no | agent-service, knowledge-mcp, backend | Per-service virtual keys (see [step 6](#6-per-service-litellm-keys-optional)). Default: the master key. |
+| `AGENT_LITELLM_API_KEY`, `KNOWLEDGE_LITELLM_API_KEY`, `BACKEND_LITELLM_API_KEY`, `FRONTEND_LITELLM_API_KEY` | `infra/litellm/.env` | no | agent-service, knowledge-mcp, backend, demo-frontend | Per-service virtual keys (see [step 6](#6-per-service-litellm-keys-optional)). Default: the master key. |
 | `LITELLM_IMAGE_TAG`, `LITELLM_PORT` | `infra/litellm/.env` | no | compose | Image pin (default `v1.113.2`) and host port (default 4000) |
 
 The root `docker-compose.yml` hands each `include` only the `.env` files it needs, for interpolation: platform reads `infra/platform/.env`; langfuse adds `infra/langfuse/.env`; litellm adds `infra/litellm/.env`; our services (`services/compose.yml`) read the langfuse and litellm files. The root `.env` is always read and wins if the same name is set twice.
@@ -90,7 +91,7 @@ The root `docker-compose.yml` only includes other compose files:
 | `infra/platform/compose.yml` | `platform-postgres` (Postgres 17, databases `langfuse` + `litellm`), `redis` |
 | `infra/langfuse/compose.yml` | `langfuse-web`, `langfuse-worker`, `clickhouse`, `seaweedfs` and the one-shot `seaweedfs-init`, which creates the `langfuse` bucket |
 | `infra/litellm/compose.yml` | `litellm`, configured by `infra/litellm/config.yaml` |
-| `services/compose.yml` | our services: `pgvector`, `knowledge-mcp`, `memory-mcp`, `web-search-mcp`, `agent-redis` (Redis 8 for conversation checkpoints), `agent-service`, `backend`, and the one-shot `ingest` / `seed-prompts` (profile `tools`) |
+| `services/compose.yml` | our services: `pgvector`, `knowledge-mcp`, `memory-mcp`, `web-search-mcp`, `agent-redis` (Redis 8 for conversation checkpoints), `agent-service`, `backend`, `demo-frontend` (Streamlit UI), and the one-shot `ingest` / `seed-prompts` (profile `tools`) |
 
 **Startup order** follows healthchecks:
 1. The datastores.
@@ -98,11 +99,13 @@ The root `docker-compose.yml` only includes other compose files:
 3. The MCP servers.
 4. agent-service.
 5. backend.
+6. demo-frontend.
 
 Data persists in named volumes: `pgdata`, `agent-redis-data`, `platform-pgdata`, `redis-data`, `clickhouse-*` and `seaweedfs-data`.
 
 | Service | URL |
 |---|---|
+| demo-frontend | http://localhost:8501: the Streamlit demo UI (chat, memory, tools, scenarios, system) |
 | backend | http://localhost:8080 (`/chat`, `/chat/stream`, `/health`, `/docs`) |
 | Langfuse | http://localhost:3000. Log in with `LANGFUSE_INIT_USER_EMAIL` / `_PASSWORD`. |
 | LiteLLM | http://localhost:4000 (OpenAI-compatible API, `/mcp/<server>`, `/a2a/<agent>`; admin UI at `/ui`, user `admin`, password = master key) |
@@ -131,6 +134,15 @@ Ingested 22 chunks from 5 files: company_overview.md, engineering_handbook.md, f
 Re-running recreates the collection. Run it again whenever you edit the data or change the embedding model.
 
 ## 4. Try it
+
+**In the browser:** open http://localhost:8501 (the demo frontend). Every page has pre-canned inputs:
+- **Chat:** prompts grouped as Knowledge base, Web search, Mixed, Memory, Follow-ups and Edge cases; streaming or blocking; identity presets in the sidebar (`dev/alice`, `dev/bob`, `acme/carol`, `anonymous`, and an invalid id that shows the 400); new, switch and resume conversations.
+- **Memory:** browse, search, save, delete and forget the sidebar user's long-term memories.
+- **Tools:** the raw knowledge-base and web-search MCP tools.
+- **Scenarios:** scripted checks of memory across conversations, user and conversation isolation, multi-turn RAG, anonymous users and routing.
+- **System:** backend and gateway health, and the agent card. Its examples open in Chat.
+
+**With curl:**
 
 ```bash
 curl -X POST http://localhost:8080/chat -H "content-type: application/json" \
@@ -193,6 +205,8 @@ To run a service from source:
 
 LiteLLM reaches the MCP servers by their compose names, so keep those in Docker. `uv run backend-client "question"` in `services/backend` talks to the agent over A2A.
 
+The demo UI from source: in `services/demo-frontend`, run `uv run demo-frontend` (http://localhost:8501; add `--server.port 8600` if the container already uses 8501). It calls `BACKEND_URL` (default `http://localhost:8080`) and the gateway with `FRONTEND_LITELLM_API_KEY`, falling back to `LITELLM_API_KEY`.
+
 LangGraph Studio: from `services/agent-service`, run `uvx --from "langgraph-cli[inmem]" langgraph dev`. It loads `langgraph.json` (`make_graph`, no checkpointer, because the platform persists state).
 
 ## 6. Per-service LiteLLM keys (optional)
@@ -206,9 +220,10 @@ curl -X POST http://localhost:4000/key/generate -H "Authorization: Bearer $LITEL
 # knowledge-mcp: {"key_alias": "knowledge-mcp", "models": ["text-embedding-3-small"]}
 # memory-mcp:    {"key_alias": "memory-mcp", "models": ["text-embedding-3-small"]}
 # backend:       {"key_alias": "backend"}
+# demo-frontend: {"key_alias": "demo-frontend"}   then limit it to the MCP servers and the agent in the UI
 ```
 
-Put the returned keys in `infra/litellm/.env` as `AGENT_LITELLM_API_KEY`, `KNOWLEDGE_LITELLM_API_KEY`, `MEMORY_LITELLM_API_KEY` and `BACKEND_LITELLM_API_KEY`, then run `docker compose up -d`. To restrict which MCP servers and agents a key may use, edit the key in the admin UI (`/ui`, *Virtual Keys*). The API field names change between LiteLLM versions, so check the docs for your pinned version.
+Put the returned keys in `infra/litellm/.env` as `AGENT_LITELLM_API_KEY`, `KNOWLEDGE_LITELLM_API_KEY`, `MEMORY_LITELLM_API_KEY`, `BACKEND_LITELLM_API_KEY` and `FRONTEND_LITELLM_API_KEY`, then run `docker compose up -d`. To restrict which MCP servers and agents a key may use, edit the key in the admin UI (`/ui`, *Virtual Keys*). The API field names change between LiteLLM versions, so check the docs for your pinned version.
 
 ## Changing models or providers
 

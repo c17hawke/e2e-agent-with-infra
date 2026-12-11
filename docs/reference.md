@@ -62,3 +62,7 @@ Note: the migration guide was read in full. The other pages were only seen as we
 - [Langfuse LangChain / LangGraph integration](https://langfuse.com/integrations/frameworks/langchain) and [link prompts to traces](https://langfuse.com/docs/prompt-management/features/link-to-traces): `CallbackHandler`, `langfuse_prompt` metadata. Seen in search results only; behaviour confirmed in the installed SDK.
 
 Notes: the Langfuse SDK details (v5: `propagate_attributes`, `start_as_current_observation`, the handler's prompt-linking rules, the v4 `observations` read API) were checked against the installed `langfuse` 5.3.0 package. SeaweedFS's `/healthz`, LiteLLM's agent-card rewrite, MCP prefixing and OTEL export were confirmed against running containers. The LiteLLM and Langfuse doc pages were read through a fetch agent; some were truncated.
+
+## Streamlit (demo frontend)
+
+- Streamlit's agent reference docs, bundled in the `streamlit` 1.68 package (`streamlit/.agents/skills/developing-with-streamlit/references/`: `chat-ui.md`, `multipage-apps.md`, `testing.md`). They cover chat elements with `st.status` step timelines, `st.navigation` with `app_pages/`, and `AppTest` for offline UI tests. Online versions: [Streamlit API reference](https://docs.streamlit.io/develop/api-reference) and [App testing](https://docs.streamlit.io/develop/concepts/app-testing).

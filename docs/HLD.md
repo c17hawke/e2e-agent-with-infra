@@ -6,7 +6,9 @@ Short, current-state view of the system. Details: `specs.md` (contracts), `setup
 
 ```mermaid
 flowchart LR
-    FE["Frontend / auth proxy"] -- "HTTP + SSE<br/>X-Tenant-Id, X-User-Id" --> BE["backend<br/>FastAPI :8080 (host)"]
+    DF["demo-frontend<br/>Streamlit :8501"] -- "HTTP + SSE<br/>X-Tenant-Id, X-User-Id" --> BE["backend<br/>FastAPI :8080 (host)"]
+    FE["Other frontends / auth proxy"] -- "HTTP + SSE" --> BE
+    DF -. "MCP admin + raw tools, agent card<br/>LiteLLM key" .-> GW
     BE -- "A2A /a2a/nimbus-assistant<br/>metadata: tenant_id, user_id" --> GW
     EXT["Other clients<br/>(A2A agents, MCP clients)"] -. "LiteLLM key" .-> GW
     GW["LiteLLM gateway :4000<br/>models, MCP, A2A, keys, spend"] -- "A2A JSON-RPC + SSE" --> AG
@@ -50,6 +52,7 @@ Short-term memory (conversation checkpoints) lives in `agent-redis`; long-term p
 
 | Component | Folder | Role |
 |---|---|---|
+| demo-frontend | `services/demo-frontend` | Streamlit demo UI with pre-canned inputs (`presets.py`): chat through the backend only (stream or blocking, identity presets, conversations); memory admin, raw knowledge/web tools and the agent card through the gateway (`gateway.py`); scripted isolation and memory scenarios |
 | backend | `services/backend` | Chat API (`/chat`, `/chat/stream`). Reads `X-Tenant-Id` / `X-User-Id` (`identity.py`) and sends them as A2A metadata through LiteLLM; never imports LangGraph |
 | agent-service | `services/agent-service` | Orchestrator, RAG graph and web agent over A2A. Holds only a LiteLLM key and Langfuse keys; `tracing.py`, `prompts.py`, `checkpointer.py` (Redis or in-memory), `context.py` (tenant/user), `memory.py` (recall middleware, `remember` / `recall` tools) |
 | knowledge-mcp | `services/knowledge-mcp` | `search_knowledge_base` tool, pgvector access, ingest; embeddings via LiteLLM |
@@ -90,9 +93,9 @@ sequenceDiagram
 ## Deployment
 
 - The root `docker-compose.yml` only `include`s `infra/platform`, `infra/langfuse`, `infra/litellm` and `services/compose.yml` (our services). Each service builds from its own folder.
-- Start order by healthchecks: datastores (incl. `agent-redis`), then Langfuse and LiteLLM, then the MCP servers (incl. `memory-mcp`), then agent-service, then backend. One-shot jobs: `seaweedfs-init` (bucket, automatic), `ingest` and `seed-prompts` (profile `tools`).
+- Start order by healthchecks: datastores (incl. `agent-redis`), then Langfuse and LiteLLM, then the MCP servers (incl. `memory-mcp`), then agent-service, then backend, then demo-frontend. One-shot jobs: `seaweedfs-init` (bucket, automatic), `ingest` and `seed-prompts` (profile `tools`).
 - Variables: the root `.env` holds provider keys and app settings; each `infra/` folder owns its secrets in its own `.env` (template `.env.example` beside it). Each include reads only the `.env` files it needs, for interpolation, and each container gets only its own variables. Provider keys (Groq, OpenAI) live only in LiteLLM.
-- Published ports: backend 8080, Langfuse 3000, LiteLLM 4000, SeaweedFS S3 8333 (browser media uploads), agent-service 9999 (dev), pgvector 5433 (dev). MCP servers, ClickHouse, both Redis instances and platform-postgres are internal.
+- Published ports: demo-frontend 8501 (`FRONTEND_PORT`), backend 8080, Langfuse 3000, LiteLLM 4000, SeaweedFS S3 8333 (browser media uploads), agent-service 9999 (dev), pgvector 5433 (dev). MCP servers, ClickHouse, both Redis instances and platform-postgres are internal.
 - Image pins: Langfuse `4`, LiteLLM `v1.113.2`, SeaweedFS `4.57`, ClickHouse `26.3.62.3`, agent Redis `8.2` (`AGENT_REDIS_IMAGE_TAG`). `agent-redis` needs `AGENT_REDIS_PASSWORD`, uses AOF `everysec` and `noeviction`, and keeps data in the `agent-redis-data` volume.
 - Memory settings (root `.env`): `CHECKPOINT_TTL_MINUTES` (default 7 days idle), `MEMORY_ENABLED`, `MEMORY_TTL_DAYS`, `DEFAULT_TENANT_ID`, `DEFAULT_USER_ID`.
 
@@ -107,5 +110,6 @@ sequenceDiagram
 - **Long-term memory as its own MCP service** so the store can be swapped (for example Mem0) without touching the agent. Postgres/pgvector chosen: durable and already deployed. Redis Iris (managed) and `redis/agent-memory-server` (deprecated; LLM calls not confirmed to go through LiteLLM) were rejected. The agent recalls the top 5 memories once per turn (5 s timeout, failure means none) and has `remember` / `recall` tools; memory-mcp being down never fails a chat.
 - **Identity comes from trusted infrastructure, never the model:** `X-Tenant-Id` / `X-User-Id` become A2A metadata, then LangGraph runtime context; tools read them from there. Threads and memories are namespaced by tenant and user; user `anonymous` gets no long-term memory.
 - **Auth only at the gateway**: LiteLLM keys guard models, MCP and A2A, but agent-service (9999 dev port) and the backend are unauthenticated, so the identity headers are spoofable unless an auth proxy sets them. Not yet verified that the gateway forwards A2A message metadata end to end.
+- **Demo UI outside the product path:** demo-frontend (Streamlit) chats only through the backend, like any client. Memory admin and raw tool calls have no backend API, so it calls the MCP servers through the gateway with its own key (`FRONTEND_LITELLM_API_KEY`). That key can read or erase any user's memories, and the UI has no login, so keep it on localhost or a private network.
 - **LLM response caching** (LiteLLM `cache_params`) is a separate, future concern.
 - **Single-node platform**: the Langfuse compose setup has no HA or backups; production needs the Helm chart or managed ClickHouse and S3.

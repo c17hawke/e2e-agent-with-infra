@@ -4,6 +4,7 @@ A multi-service agent system built with **LangGraph 1.x**, **LangChain 1.x**, **
 
 | Service | What it does |
 |---|---|
+| [`services/demo-frontend`](services/demo-frontend) | Streamlit demo UI with pre-canned inputs everywhere: chat (streaming, identities, conversations), memory admin, raw MCP tools, scripted scenarios, health and the agent card. |
 | [`services/backend`](services/backend) | FastAPI chat API (`/chat`, `/chat/stream` SSE). Reads `X-Tenant-Id` / `X-User-Id` and talks to the agent over A2A, through the gateway. |
 | [`services/agent-service`](services/agent-service) | Orchestrator, RAG graph and web agent, served over **A2A**. Traced in Langfuse; prompts managed in Langfuse. Conversations are checkpointed in its own Redis (`agent-redis`). |
 | [`services/knowledge-mcp`](services/knowledge-mcp) | FastMCP server over pgvector (`text-embedding-3-small` via the gateway), plus the ingest job and the fictional *Nimbus Robotics* corpus. |
@@ -16,6 +17,8 @@ A multi-service agent system built with **LangGraph 1.x**, **LangChain 1.x**, **
 
 ```mermaid
 flowchart LR
+    U[demo-frontend] --> B
+    U -. "MCP admin, agent card" .-> G
     C[Client] --> B[backend]
     B -- A2A --> G[LiteLLM gateway]
     G -- A2A --> A[agent-service]
@@ -47,10 +50,11 @@ curl -X POST http://localhost:8080/chat -H "content-type: application/json" \
   -d '{"message": "Who is the CTO of Nimbus Robotics?"}'
 ```
 
-Example questions: "How many PTO days can I carry over?" (knowledge base), "What's the latest LangGraph release?" (web), "Compare Nimbus Cloud's uptime SLA with AWS EC2's SLA." (both).
+Or open the demo UI at http://localhost:8501 and click the pre-canned prompts. Example questions: "How many PTO days can I carry over?" (knowledge base), "What's the latest LangGraph release?" (web), "Compare Nimbus Cloud's uptime SLA with AWS EC2's SLA." (both).
 
 | What | URL |
 |---|---|
+| Demo UI (Streamlit) | http://localhost:8501 |
 | Chat API | http://localhost:8080 (`/chat`, `/chat/stream`, `/docs`) |
 | Langfuse (traces, prompts) | http://localhost:3000 |
 | LiteLLM gateway (API, admin UI `/ui`) | http://localhost:4000 (`/v1/...`, `/mcp/<server>`, `/a2a/nimbus-assistant`) |
