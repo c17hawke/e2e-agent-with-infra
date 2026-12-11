@@ -1,0 +1,32 @@
+[project]
+name = "memory-mcp"
+version = "0.1.0"
+description = "FastMCP server for per-user long-term agent memory (LangGraph store over Postgres/pgvector)"
+requires-python = ">=3.13"
+dependencies = [
+    "fastmcp>=4.2.8",
+    "langchain-openai>=1.8.8",
+    "langgraph>=1.3.2",
+    "langgraph-checkpoint-postgres>=3.3.0",
+    "psycopg[binary,pool]>=3.3.10",
+    "python-dotenv>=1.2.4",
+]
+
+[project.scripts]
+memory-mcp = "memory_mcp.server:main"
+
+[build-system]
+requires = ["uv_build>=0.9.25,<0.10.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.7",
+]
+
+[tool.uv.build-backend]
+module-name = "memory_mcp"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
