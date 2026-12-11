@@ -43,6 +43,10 @@ mcp_servers:
     url: http://web-search-mcp:8000/mcp
     transport: http
     description: Public web search (Tavily).
+  memory_mcp:
+    url: http://memory-mcp:8000/mcp
+    transport: http
+    description: Per-user long-term agent memory (save / search / list / delete / forget).
 
 # A2A agent gateway: clients call /a2a/nimbus-assistant (card at
 # /a2a/nimbus-assistant/.well-known/agent-card.json) with a LiteLLM key.

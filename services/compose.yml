@@ -61,6 +61,51 @@ services:
       litellm:
         condition: service_healthy
 
+  memory-mcp:
+    # Long-term, per-user agent memory (LangGraph store over pgvector, database "memorydb").
+    build: ./memory-mcp
+    container_name: e2e-memory-mcp
+    environment:
+      MEMORY_DATABASE_URL: postgresql://postgres:postgres@pgvector:5432/memorydb
+      MEMORY_TTL_DAYS: ${MEMORY_TTL_DAYS:-0}
+      LITELLM_BASE_URL: http://litellm:4000  # embeddings come from the gateway
+      LITELLM_API_KEY: ${MEMORY_LITELLM_API_KEY:-${LITELLM_MASTER_KEY}}
+    depends_on:
+      pgvector:
+        condition: service_healthy
+      litellm:
+        condition: service_healthy
+    healthcheck:
+      <<: *http-health
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/health')"]
+    restart: unless-stopped
+
+  agent-redis:
+    # Conversation memory (LangGraph checkpoints). Redis 8 bundles JSON + the Query Engine that
+    # langgraph-checkpoint-redis needs. Separate from the platform Redis (Langfuse / LiteLLM).
+    image: redis:${AGENT_REDIS_IMAGE_TAG:-8.2}
+    container_name: e2e-agent-redis
+    command:
+      - redis-server
+      - --requirepass
+      - ${AGENT_REDIS_PASSWORD:?set AGENT_REDIS_PASSWORD in .env}
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - everysec
+      - --maxmemory-policy
+      - noeviction  # never drop checkpoints silently; TTLs do the cleanup
+    environment:
+      REDISCLI_AUTH: ${AGENT_REDIS_PASSWORD}
+    volumes:
+      - agent-redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
   web-search-mcp:
     build: ./web-search-mcp
     container_name: e2e-web-search-mcp
@@ -88,6 +133,14 @@ services:
       LANGFUSE_TRACING_ENVIRONMENT: ${LANGFUSE_TRACING_ENVIRONMENT:-development}
       # Written into the agent card; LiteLLM forwards to it, so it must be the in-network address.
       A2A_PUBLIC_URL: http://agent-service:9999
+      # Memory: conversations in Redis (expire after CHECKPOINT_TTL_MINUTES idle), long-term
+      # per-user memory in memory-mcp (through the gateway at /mcp/memory_mcp).
+      CHECKPOINT_BACKEND: redis
+      AGENT_REDIS_URL: redis://:${AGENT_REDIS_PASSWORD}@agent-redis:6379/0
+      CHECKPOINT_TTL_MINUTES: ${CHECKPOINT_TTL_MINUTES:-10080}
+      MEMORY_ENABLED: ${MEMORY_ENABLED:-true}
+      DEFAULT_TENANT_ID: ${DEFAULT_TENANT_ID:-dev}
+      DEFAULT_USER_ID: ${DEFAULT_USER_ID:-anonymous}
     ports:
       - "9999:9999"  # dev: agent card and A2A endpoint (direct, bypassing the gateway)
     depends_on:
@@ -98,6 +151,10 @@ services:
       knowledge-mcp:
         condition: service_healthy
       web-search-mcp:
+        condition: service_healthy
+      memory-mcp:
+        condition: service_healthy
+      agent-redis:
         condition: service_healthy
     healthcheck:
       <<: *http-health
@@ -122,6 +179,9 @@ services:
       AGENT_SERVICE_URL: http://litellm:4000/a2a/nimbus-assistant
       AGENT_SERVICE_API_KEY: ${BACKEND_LITELLM_API_KEY:-${LITELLM_MASTER_KEY}}
       CORS_ORIGINS: ${CORS_ORIGINS:-}
+      # Identity when X-Tenant-Id / X-User-Id are missing ("anonymous" = no long-term memory).
+      DEFAULT_TENANT_ID: ${DEFAULT_TENANT_ID:-dev}
+      DEFAULT_USER_ID: ${DEFAULT_USER_ID:-anonymous}
     ports:
       - "${BACKEND_PORT:-8080}:8000"  # host 8080: 8000 is often taken
     depends_on:
@@ -134,3 +194,4 @@ services:
 
 volumes:
   pgdata:
+  agent-redis-data:
