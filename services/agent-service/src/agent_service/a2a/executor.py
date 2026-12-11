@@ -15,6 +15,8 @@ from a2a.server.events import EventQueue
 from a2a.types import TaskState
 from langchain_core.messages import AIMessage
 
+from agent_service.config import get_memory_settings
+from agent_service.context import AgentContext, InvalidIdentityError
 from agent_service.llm import message_text
 from agent_service.tracing import trace_run
 
@@ -24,14 +26,24 @@ logger = logging.getLogger(__name__)
 class OrchestratorExecutor(AgentExecutor):
     """Maps one A2A request to one orchestrator run.
 
-    The A2A ``context_id`` becomes the LangGraph ``thread_id``, so calls that share a
-    context share conversation memory (via the agent's checkpointer). It is also the Langfuse
-    ``session_id``: each request is one trace, and a conversation is one session.
+    The caller's tenant and user arrive as A2A message metadata (``tenant_id`` / ``user_id``;
+    missing ones fall back to ``DEFAULT_TENANT_ID`` / ``DEFAULT_USER_ID``) and become the run's
+    ``AgentContext``. The LangGraph ``thread_id`` is ``<tenant>:<user>:<context_id>``, so calls
+    that share a context share conversation memory (via the agent's checkpointer) but only for
+    the same user. The ``context_id`` is also the Langfuse ``session_id`` (each request is one
+    trace, a conversation is one session) and the user is the Langfuse user.
+
+    ``agent`` may be set after construction (``executor.agent = ...``): the server builds it in
+    its lifespan, once the checkpointer is open.
     """
 
-    def __init__(self, agent, trace=trace_run) -> None:
-        self._agent = agent
+    def __init__(self, agent=None, trace=trace_run, defaults: tuple[str, str] | None = None):
+        self.agent = agent
         self._trace = trace  # injectable: tests pass a fake to check what is traced
+        if defaults is None:
+            s = get_memory_settings()
+            defaults = (s.default_tenant_id, s.default_user_id)
+        self._defaults = defaults
 
     async def execute(self, context: RequestContext, event_queue: EventQueue) -> None:
         task = context.current_task or new_task_from_user_message(context.message)
@@ -48,17 +60,30 @@ class OrchestratorExecutor(AgentExecutor):
             await status(TaskState.TASK_STATE_FAILED, "Empty question.")
             return
 
+        try:
+            metadata = dict(context.message.metadata) if context.message else {}
+            ctx = AgentContext.from_metadata(metadata, *self._defaults)
+        except InvalidIdentityError as e:
+            await status(TaskState.TASK_STATE_FAILED, f"Rejected: {e}.")
+            return
+
         await status(TaskState.TASK_STATE_WORKING, "Thinking...")
-        with self._trace(question, session_id=task.context_id, tags=["a2a"]) as run:
+        with self._trace(
+            question,
+            session_id=task.context_id,
+            user_id=ctx.user_id,
+            tags=["a2a", f"tenant:{ctx.tenant_id}"],
+        ) as run:
             try:
                 final = ""
-                async for update in self._agent.astream(
+                async for update in self.agent.astream(
                     {"messages": [{"role": "user", "content": question}]},
                     config={
-                        "configurable": {"thread_id": task.context_id},
+                        "configurable": {"thread_id": ctx.thread_id(task.context_id)},
                         "callbacks": run.callbacks,
                         "run_name": "orchestrator",
                     },
+                    context=ctx,
                     stream_mode="updates",
                 ):
                     for node_output in update.values():

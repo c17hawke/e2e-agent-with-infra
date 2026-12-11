@@ -108,10 +108,10 @@ def test_executor_traces_with_context_id_as_session():
     seen = {}
 
     @contextmanager
-    def fake_trace(question, *, session_id, tags=()):
+    def fake_trace(question, *, session_id, user_id=None, tags=()):
         run = RunTrace()
         run.set_output = lambda text: seen.update(output=text)
-        seen.update(question=question, session_id=session_id)
+        seen.update(question=question, session_id=session_id, user_id=user_id, tags=list(tags))
         yield run
 
     class Agent:
@@ -124,9 +124,17 @@ def test_executor_traces_with_context_id_as_session():
             pass
 
     message = new_text_message("meaning?", role=Role.ROLE_USER, context_id="ctx-7")
+    message.metadata.update({"tenant_id": "acme", "user_id": "alice"})
     context = SimpleNamespace(message=message, current_task=None)
     asyncio.run(OrchestratorExecutor(Agent(), trace=fake_trace).execute(context, Queue()))
-    assert seen == {"question": "meaning?", "session_id": "ctx-7", "callbacks": [], "output": "42"}
+    assert seen == {
+        "question": "meaning?",
+        "session_id": "ctx-7",
+        "user_id": "alice",
+        "tags": ["a2a", "tenant:acme"],
+        "callbacks": [],
+        "output": "42",
+    }
 
 
 # --- Prompt management ---------------------------------------------------------------------

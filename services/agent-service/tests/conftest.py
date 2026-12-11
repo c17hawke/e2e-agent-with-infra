@@ -1,4 +1,5 @@
-"""Keep tests offline: never reach Langfuse, even when the repo-root .env has its keys."""
+"""Keep tests offline: never reach Langfuse or memory-mcp, and use in-process conversation
+memory, even when the repo-root .env sets their keys/URLs."""
 
 from __future__ import annotations
 
@@ -10,3 +11,11 @@ from agent_service import tracing
 @pytest.fixture(autouse=True)
 def _no_langfuse(monkeypatch):
     monkeypatch.setattr(tracing, "get_langfuse", lambda: None)
+
+
+@pytest.fixture(autouse=True)
+def _offline_memory(monkeypatch):
+    monkeypatch.setenv("MEMORY_ENABLED", "false")  # tests inject a fake memory client instead
+    monkeypatch.setenv("CHECKPOINT_BACKEND", "memory")
+    for name in ("DEFAULT_TENANT_ID", "DEFAULT_USER_ID"):
+        monkeypatch.delenv(name, raising=False)

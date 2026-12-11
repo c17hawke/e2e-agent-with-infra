@@ -6,6 +6,8 @@ Run with ``uv run agent-service``. The agent card is at ``/.well-known/agent-car
 from __future__ import annotations
 
 import os
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 from a2a.server.request_handlers import DefaultRequestHandler
 from a2a.server.routes import create_agent_card_routes, create_jsonrpc_routes
@@ -63,24 +65,34 @@ async def _health(_: Request) -> JSONResponse:
 
 
 def build_app(agent=None, public_url: str | None = None) -> Starlette:
-    """Build the ASGI app. ``agent`` is injectable; by default the real orchestrator."""
-    if agent is None:
-        from agent_service.agents.orchestrator import build_orchestrator
-
-        agent = build_orchestrator()
+    """Build the ASGI app. ``agent`` is injectable; by default the real orchestrator, built at
+    startup with the configured checkpointer (``CHECKPOINT_BACKEND``), closed at shutdown."""
     if public_url is None:
         public_url = os.environ.get("A2A_PUBLIC_URL", "http://localhost:9999")
+    executor = OrchestratorExecutor(agent)
+
+    @asynccontextmanager
+    async def lifespan(_: Starlette) -> AsyncIterator[None]:
+        if agent is not None:
+            yield
+            return
+        from agent_service.agents.orchestrator import build_orchestrator
+        from agent_service.checkpointer import open_checkpointer
+
+        async with open_checkpointer() as checkpointer:
+            executor.agent = build_orchestrator(checkpointer=checkpointer)
+            yield
 
     card = build_agent_card(public_url)
     handler = DefaultRequestHandler(
-        agent_executor=OrchestratorExecutor(agent),
+        agent_executor=executor,
         task_store=InMemoryTaskStore(),
         agent_card=card,
     )
     routes = [Route("/health", _health)]
     routes += create_agent_card_routes(card)
     routes += create_jsonrpc_routes(handler, rpc_url=RPC_PATH)
-    return Starlette(routes=routes)
+    return Starlette(routes=routes, lifespan=lifespan)
 
 
 def main() -> None:

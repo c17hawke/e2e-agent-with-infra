@@ -26,6 +26,11 @@ DEFAULT_WORKER_MODEL = "worker-llm"
 # MCP server names registered in infra/litellm/config.yaml (`mcp_servers:`).
 KNOWLEDGE_MCP_SERVER = "knowledge_mcp"
 WEB_SEARCH_MCP_SERVER = "web_search_mcp"
+MEMORY_MCP_SERVER = "memory_mcp"
+
+DEFAULT_TENANT_ID = "dev"
+ANONYMOUS_USER_ID = "anonymous"  # no long-term memory for this user
+DEFAULT_CHECKPOINT_TTL_MINUTES = 7 * 24 * 60
 
 
 class ConfigError(RuntimeError):
@@ -54,6 +59,7 @@ class Settings:
     worker_model: str
     knowledge_mcp_url: str
     web_search_mcp_url: str
+    memory_mcp_url: str
 
     @property
     def mcp_headers(self) -> dict[str, str]:
@@ -71,6 +77,38 @@ def get_settings() -> Settings:
         worker_model=_env("WORKER_MODEL") or DEFAULT_WORKER_MODEL,
         knowledge_mcp_url=_env("KNOWLEDGE_MCP_URL") or f"{base}/mcp/{KNOWLEDGE_MCP_SERVER}",
         web_search_mcp_url=_env("WEB_SEARCH_MCP_URL") or f"{base}/mcp/{WEB_SEARCH_MCP_SERVER}",
+        memory_mcp_url=_env("MEMORY_MCP_URL") or f"{base}/mcp/{MEMORY_MCP_SERVER}",
+    )
+
+
+@dataclass(frozen=True)
+class MemorySettings:
+    """Conversation (short-term) and long-term memory. None of these need LiteLLM keys."""
+
+    checkpoint_backend: str  # "memory" (in-process, default) or "redis"
+    redis_url: str
+    checkpoint_ttl_minutes: int  # idle threads expire after this; 0 = never
+    long_term_enabled: bool  # recall/remember through memory-mcp
+    default_tenant_id: str
+    default_user_id: str
+
+
+def get_memory_settings() -> MemorySettings:
+    backend = (_env("CHECKPOINT_BACKEND") or "memory").lower()
+    if backend not in {"memory", "redis"}:
+        raise ConfigError(f"CHECKPOINT_BACKEND must be 'memory' or 'redis', not {backend!r}")
+    redis_url = _env("AGENT_REDIS_URL")
+    if backend == "redis" and not redis_url:
+        raise ConfigError("CHECKPOINT_BACKEND=redis needs AGENT_REDIS_URL.")
+    return MemorySettings(
+        checkpoint_backend=backend,
+        redis_url=redis_url,
+        checkpoint_ttl_minutes=int(
+            _env("CHECKPOINT_TTL_MINUTES") or DEFAULT_CHECKPOINT_TTL_MINUTES
+        ),
+        long_term_enabled=(_env("MEMORY_ENABLED") or "true").lower() in {"1", "true", "yes"},
+        default_tenant_id=_env("DEFAULT_TENANT_ID") or DEFAULT_TENANT_ID,
+        default_user_id=_env("DEFAULT_USER_ID") or ANONYMOUS_USER_ID,
     )
 
 
