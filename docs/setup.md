@@ -1,20 +1,29 @@
 # Setup
 
-How to run the whole system (backend, agent service, two MCP servers, pgvector) on your machine. For the design see [HLD.md](HLD.md); for contracts see [specs.md](specs.md).
+How to run the whole system on your machine:
+- the app: backend, agent service, two MCP servers and pgvector
+- the platform: the **LiteLLM** AI gateway and self-hosted **Langfuse**, on Postgres, Redis, ClickHouse and SeaweedFS
+
+For the design see [HLD.md](HLD.md); for contracts see [specs.md](specs.md).
 
 ## Prerequisites
 
 | Tool | Version used | Check with |
 |---|---|---|
-| Docker Desktop / Docker Engine with Compose | any recent version | `docker compose version` |
+| Docker Desktop / Docker Engine with Compose | Compose 2.20+ (for `include:`) | `docker compose version` |
 | [uv](https://docs.astral.sh/uv/getting-started/installation/) | 0.9+ (only to run tests or services outside Docker) | `uv --version` |
 | Python | 3.13 (uv installs it if missing) | `uv python list` |
+| openssl | any (to generate secrets) | `openssl version` |
+
+**Resources:** the full stack runs 13 containers. Give Docker Desktop at least **6 GB of RAM**: ClickHouse, Langfuse and LiteLLM use most of it.
 
 API keys:
 
 - **Groq** (https://console.groq.com/keys): all chat models. The free tier works but is rate-limited.
 - **Tavily** (https://app.tavily.com): web search. The free tier is enough.
 - **OpenAI** (https://platform.openai.com/api-keys): embeddings only (`text-embedding-3-small`). No OpenAI chat model is called.
+
+Only the LiteLLM gateway holds the Groq and OpenAI keys. The services hold only a LiteLLM key.
 
 ## 1. Configure environment variables
 
@@ -23,48 +32,91 @@ cp .env.example .env              # macOS / Linux / Git Bash
 Copy-Item .env.example .env       # PowerShell
 ```
 
+Fill in every `<...>` placeholder. Generate secrets with `openssl rand -hex 32`. Hex avoids characters that break the connection URLs built from them. Don't quote values.
+
 | Variable | Required | Used by | Description |
 |---|---|---|---|
-| `GROQ_API_KEY` | yes | agent-service | Groq API key |
-| `GROQ_MODEL_01` | yes | agent-service | Orchestrator model (e.g. `openai/gpt-oss-120b`) |
-| `GROQ_MODEL_02` | yes | agent-service | RAG and web sub-agent model (e.g. `openai/gpt-oss-20b`) |
+| `GROQ_API_KEY` | yes | litellm | Groq API key |
+| `GROQ_MODEL_01` | yes | litellm | Model behind the `orchestrator-llm` alias (e.g. `openai/gpt-oss-120b`) |
+| `GROQ_MODEL_02` | yes | litellm | Model behind the `worker-llm` alias (RAG and web sub-agents, e.g. `openai/gpt-oss-20b`) |
+| `OPENAI_API_KEY` | yes | litellm | OpenAI key for embeddings |
 | `TAVILY_API_KEY` | yes | web-search-mcp | Tavily API key |
-| `OPENAI_API_KEY` | yes | knowledge-mcp, ingest | OpenAI key for embeddings |
-| `BACKEND_PORT` | no | compose | Host port for the backend (default 8080) |
+| `LITELLM_MASTER_KEY` | yes | litellm, all clients | Admin key for the gateway (starts with `sk-`). It is also the admin UI password. |
+| `LITELLM_SALT_KEY` | yes | litellm | Encrypts credentials stored in the LiteLLM DB. **Never change it** after first start. |
+| `AGENT_LITELLM_API_KEY`, `KNOWLEDGE_LITELLM_API_KEY`, `BACKEND_LITELLM_API_KEY` | no | agent-service, knowledge-mcp, backend | Per-service virtual keys (see [step 6](#6-per-service-litellm-keys-optional)). Default: the master key. |
+| `PLATFORM_POSTGRES_PASSWORD` | yes | platform-postgres, langfuse, litellm | Password of the platform Postgres (databases `langfuse` and `litellm`) |
+| `REDIS_AUTH` | yes | redis, langfuse, litellm | Redis password |
+| `LANGFUSE_SALT`, `LANGFUSE_NEXTAUTH_SECRET` | yes | langfuse | Random secrets |
+| `LANGFUSE_ENCRYPTION_KEY` | yes | langfuse | Exactly 64 hex characters (`openssl rand -hex 32`) |
+| `CLICKHOUSE_PASSWORD` | yes | clickhouse, langfuse | ClickHouse password |
+| `SEAWEEDFS_ACCESS_KEY`, `SEAWEEDFS_SECRET_KEY` | yes | seaweedfs, langfuse | S3 credentials for the Langfuse blob store |
+| `LANGFUSE_INIT_PROJECT_PUBLIC_KEY` | yes | langfuse, agent-service, litellm | API public key of project *Project-One*; must start with `pk-lf-` |
+| `LANGFUSE_INIT_PROJECT_SECRET_KEY` | yes | langfuse, agent-service, litellm | API secret key; must start with `sk-lf-` |
+| `LANGFUSE_INIT_USER_EMAIL`, `LANGFUSE_INIT_USER_PASSWORD` | yes | langfuse | First admin user of the Langfuse UI |
+| `LANGFUSE_IMAGE_TAG`, `LITELLM_IMAGE_TAG`, `SEAWEEDFS_IMAGE_TAG` | no | compose | Image pins (defaults `4`, `v1.113.2`, `4.57`) |
+| `LANGFUSE_PORT`, `LITELLM_PORT`, `SEAWEEDFS_S3_PORT`, `BACKEND_PORT` | no | compose | Host ports (defaults 3000, 4000, 8333, 8080) |
 | `CORS_ORIGINS` | no | backend | Comma-separated browser origins allowed to call the backend |
 
-`.env` is git-ignored, so never commit it. Compose gives each service only the variables it needs. `DATABASE_URL`, the MCP URLs and `A2A_PUBLIC_URL` are set by `docker-compose.yml`. They matter only if you run a service outside Docker (see the commented lines in `.env.example`).
+`.env` is git-ignored, so never commit it. Compose gives each service only the variables it needs. In-network URLs (`DATABASE_URL`, `LITELLM_BASE_URL`, `LANGFUSE_BASE_URL`, `AGENT_SERVICE_URL`, `A2A_PUBLIC_URL`) are set by `docker-compose.yml`. They matter only when you run a service outside Docker (see the commented lines in `.env.example`).
+
+Langfuse **headless initialization** runs on the first start of an empty database. It creates:
+- the organization **Demo-org**
+- the project **Project-One**, with the two `LANGFUSE_INIT_PROJECT_*` keys
+- the admin user
+
+Changing these variables later has no effect on an existing database. Reset as described at the end of this guide.
 
 ## 2. Build and start everything
 
 ```bash
 docker compose up -d --build
-docker compose ps          # wait until every service shows "healthy"
+docker compose ps          # wait until every service shows "healthy" (first start: ~2-4 min)
 ```
 
-Startup order follows healthchecks: pgvector, then both MCP servers, then agent-service, then backend. The pgvector image creates the `vector` extension on first start. Data persists in the `pgdata` volume.
+The root `docker-compose.yml` includes three files from `infra/`:
+
+| File | Services |
+|---|---|
+| `infra/platform/compose.yml` | `platform-postgres` (Postgres 17, databases `langfuse` + `litellm`), `redis` |
+| `infra/langfuse/compose.yml` | `langfuse-web`, `langfuse-worker`, `clickhouse`, `seaweedfs` and the one-shot `seaweedfs-init`, which creates the `langfuse` bucket |
+| `infra/litellm/compose.yml` | `litellm`, configured by `infra/litellm/config.yaml` |
+
+**Startup order** follows healthchecks:
+1. The datastores.
+2. Langfuse, which runs its Postgres and ClickHouse migrations on first start, and LiteLLM.
+3. The MCP servers.
+4. agent-service.
+5. backend.
+
+Data persists in named volumes: `pgdata`, `platform-pgdata`, `redis-data`, `clickhouse-*` and `seaweedfs-data`.
 
 | Service | URL |
 |---|---|
 | backend | http://localhost:8080 (`/chat`, `/chat/stream`, `/health`, `/docs`) |
-| agent-service (dev) | http://localhost:9999 (`/.well-known/agent-card.json`, `/health`) |
+| Langfuse | http://localhost:3000. Log in with `LANGFUSE_INIT_USER_EMAIL` / `_PASSWORD`. |
+| LiteLLM | http://localhost:4000 (OpenAI-compatible API, `/mcp/<server>`, `/a2a/<agent>`; admin UI at `/ui`, user `admin`, password = master key) |
+| SeaweedFS S3 | http://localhost:8333. The browser uses it for Langfuse media uploads. |
+| agent-service (dev) | http://localhost:9999 (`/.well-known/agent-card.json`, `/health`). Bypasses the gateway. |
 | pgvector (dev) | `localhost:5433`, database `vectordb`, user and password `postgres` |
 
-The MCP servers are reachable only inside the compose network. Host port 5433 (not 5432) avoids clashes with a native Postgres.
+The MCP servers, ClickHouse, Redis and the platform Postgres are reachable only inside the compose network.
 
-## 3. Load the knowledge base
+## 3. Seed the prompts and load the knowledge base
 
 ```bash
-docker compose run --rm ingest
+docker compose run --rm seed-prompts   # creates the 5 agent prompts in Langfuse (label "production")
+docker compose run --rm ingest         # embeds the corpus through LiteLLM into pgvector
 ```
 
-This reads the fictional Nimbus Robotics documents in `services/knowledge-mcp/data/*.md`, splits them, embeds them with OpenAI `text-embedding-3-small` and stores them in the pgvector collection `nimbus_docs`. Expected output:
+`seed-prompts` only creates prompts that don't exist yet, so it never overwrites edits made in the Langfuse UI. `--force` pushes the built-in defaults as a new version. Without seeding, the agent uses the same defaults built into the code (`agent_service/prompts.py`).
+
+`ingest` reads the fictional Nimbus Robotics documents in `services/knowledge-mcp/data/*.md`, splits them, embeds them with `text-embedding-3-small` (through the gateway) and stores them in the pgvector collection `nimbus_docs`:
 
 ```
 Ingested 22 chunks from 5 files: company_overview.md, engineering_handbook.md, faq.md, hr_policies.md, product_specs.md
 ```
 
-Re-running recreates the collection. Run it again whenever you edit the data or change `EMBEDDING_MODEL`.
+Re-running recreates the collection. Run it again whenever you edit the data or change the embedding model.
 
 ## 4. Try it
 
@@ -76,8 +128,6 @@ curl -X POST http://localhost:8080/chat -H "content-type: application/json" \
 curl -N -X POST http://localhost:8080/chat/stream -H "content-type: application/json" \
   -d '{"message": "What is the latest LangGraph release?"}'
 # -> event: status ... event: answer ... event: done
-
-curl http://localhost:9999/.well-known/agent-card.json      # the A2A agent card
 ```
 
 | Question | Expected route |
@@ -85,6 +135,22 @@ curl http://localhost:9999/.well-known/agent-card.json      # the A2A agent card
 | "How many PTO days can I carry over?" | knowledge-mcp |
 | "What is the latest LangGraph release?" | web-search-mcp |
 | "Compare Nimbus Cloud's uptime SLA with AWS EC2's SLA." | both |
+
+**See it in Langfuse** (http://localhost:3000, project *Project-One*):
+
+- **Tracing:** each request is one trace named `nimbus-assistant`. Its input is the question and its output is the answer. Underneath it sit the orchestrator, tool calls, RAG graph nodes and every LLM generation. The trace's session ID is the conversation ID, so **Sessions** shows a whole conversation, including the gateway's own `chat <model>` generations with token cost.
+- **Prompts:** the five prompts are listed under **Prompts**, and RAG generations link to the prompt version that produced them. Edit a prompt and promote the new version to `production`: the agent picks it up within 60 s, with no restart.
+
+**Call the gateway directly** (`$KEY` = your master or virtual key):
+
+```bash
+curl http://localhost:4000/v1/models -H "Authorization: Bearer $KEY"        # orchestrator-llm, worker-llm, text-embedding-3-small
+curl http://localhost:4000/v1/mcp/server -H "Authorization: Bearer $KEY"    # knowledge_mcp, web_search_mcp
+curl http://localhost:4000/a2a/nimbus-assistant/.well-known/agent-card.json -H "Authorization: Bearer $KEY"
+cd services/backend && uv run backend-client --url http://localhost:4000/a2a/nimbus-assistant --api-key $KEY "Who is the CEO?"
+```
+
+Any MCP client (Claude Code, Cursor, ...) can use the MCP servers through the gateway at `http://localhost:4000/mcp/knowledge_mcp` with the header `x-litellm-api-key: Bearer <key>`. Tool names are prefixed with the server name, for example `knowledge_mcp-search_knowledge_base`.
 
 ## 5. Development (without Docker)
 
@@ -95,29 +161,55 @@ cd services/agent-service && uv sync && uv run pytest     # offline tests, no ke
 uv run ruff check . && uv run ruff format .                # config: ruff.toml at the repo root
 ```
 
-To run a service from source, start pgvector with `docker compose up -d pgvector`, set the URL variables from `.env.example`, then `uv run knowledge-mcp`, `uv run web-search-mcp`, `uv run agent-service`, `uv run backend`. Set `MCP_PORT` so the two MCP servers use different ports. `uv run chat "question"` in `services/agent-service` talks to the agent directly, and `uv run backend-client "question"` in `services/backend` talks to it over A2A.
+To run a service from source:
+1. Start the platform and the data: `docker compose up -d litellm langfuse-web pgvector knowledge-mcp web-search-mcp`.
+2. Set the "outside docker" variables from `.env.example`: `LITELLM_BASE_URL=http://localhost:4000`, `LITELLM_API_KEY`, `LANGFUSE_BASE_URL=http://localhost:3000`, `LANGFUSE_PUBLIC_KEY` / `_SECRET_KEY`.
+3. Run `uv run agent-service`, or `uv run chat "question"` in `services/agent-service`, which talks to the agent directly and is traced too.
 
-LangGraph Studio: from `services/agent-service`, `uvx --from "langgraph-cli[inmem]" langgraph dev` loads `langgraph.json` (`make_graph`, no checkpointer, the platform persists state).
+LiteLLM reaches the MCP servers by their compose names, so keep those in Docker. `uv run backend-client "question"` in `services/backend` talks to the agent over A2A.
+
+LangGraph Studio: from `services/agent-service`, run `uvx --from "langgraph-cli[inmem]" langgraph dev`. It loads `langgraph.json` (`make_graph`, no checkpointer, because the platform persists state).
+
+## 6. Per-service LiteLLM keys (optional)
+
+By default every service uses the master key. To give each service its own key, with its own spend tracking, limits and access list:
+
+```bash
+curl -X POST http://localhost:4000/key/generate -H "Authorization: Bearer $LITELLM_MASTER_KEY" \
+  -H "content-type: application/json" \
+  -d '{"key_alias": "agent-service", "models": ["orchestrator-llm", "worker-llm"]}'
+# knowledge-mcp: {"key_alias": "knowledge-mcp", "models": ["text-embedding-3-small"]}
+# backend:       {"key_alias": "backend"}
+```
+
+Put the returned keys in `.env` as `AGENT_LITELLM_API_KEY`, `KNOWLEDGE_LITELLM_API_KEY` and `BACKEND_LITELLM_API_KEY`, then run `docker compose up -d`. To restrict which MCP servers and agents a key may use, edit the key in the admin UI (`/ui`, *Virtual Keys*). The API field names change between LiteLLM versions, so check the docs for your pinned version.
+
+## Changing models or providers
+
+Edit `infra/litellm/config.yaml` and restart the gateway (`docker compose restart litellm`). The services only know the aliases `orchestrator-llm`, `worker-llm` and `text-embedding-3-small`, so you never change code to switch provider. Changing the upstream **embedding** model changes the vector space, so re-run `ingest` afterwards.
 
 ## Troubleshooting
 
 | Symptom | Cause / fix |
 |---|---|
-| `variable is not set` when running compose | `.env` is missing the named variable. Copy it from `.env.example`. |
+| `variable is not set` / `required variable ... is missing` when running compose | `.env` is missing the named variable. Copy it from `.env.example`. |
 | `ConfigError: Environment variable X is not set` | Same, when running outside Docker; or the value still holds the `<...>` placeholder. |
+| `platform-postgres` unhealthy on the very first start | First-time init is slow on Docker Desktop. Run `docker compose up -d` again; the healthcheck allows 2 min. |
+| Langfuse login fails / no project *Project-One* | Headless init only runs on an empty database. Reset the volumes (see below) after changing `LANGFUSE_INIT_*`. |
+| Traces missing in Langfuse | Ingestion is asynchronous (about 10-60 s). Check `docker compose logs langfuse-worker`, and that `LANGFUSE_INIT_PROJECT_*` keys match the project's keys. |
 | Agent answers "could not find information" for a Nimbus question | Run `docker compose run --rm ingest`; the collection is empty. |
-| `/chat` returns 502 | agent-service is down or unhealthy (`docker compose logs agent-service`), or the agent run failed (Groq or MCP error). |
+| `/chat` returns 502 | agent-service is down, or the agent run failed. Check `docker compose logs agent-service litellm`; a 401 from Groq or OpenAI means a wrong provider key in `.env`. |
 | `/chat` returns 504 | The agent took longer than `AGENT_TIMEOUT_SECONDS` (default 120). |
-| HTTP 429 from Groq | Free-tier rate limit. Wait a minute or use a smaller `GROQ_MODEL_01`. |
-| OpenAI 401 during ingest or search | Set a valid `OPENAI_API_KEY` in `.env`. |
+| HTTP 429 from Groq | Free-tier rate limit. LiteLLM retries twice and falls back from `worker-llm` to `orchestrator-llm`; otherwise wait a minute. |
+| 401 from LiteLLM | The service's LiteLLM key is wrong or lacks access to the model, MCP server or agent. |
 | Dimension mismatch after changing the embedding model | Re-run ingest to rebuild the collection. |
-| `port is already allocated` for the backend | Another program uses the host port. Set `BACKEND_PORT` in `.env`. |
+| `port is already allocated` | Another program uses a host port. Set `BACKEND_PORT`, `LANGFUSE_PORT`, `LITELLM_PORT` or `SEAWEEDFS_S3_PORT`. |
 | `Connection refused` on port 5433 | Docker isn't running, or pgvector isn't started. |
-| A client outside Docker can't follow the agent card | The card holds the in-network URL `http://agent-service:9999`. Set `A2A_PUBLIC_URL` to the address callers use. |
 
 ## Reset everything
 
 ```bash
-docker compose down -v     # stops all services and deletes the pgdata volume
-docker compose up -d --build && docker compose run --rm ingest
+docker compose down -v     # stops all services and deletes ALL volumes (app data, traces, prompts, keys)
+docker compose up -d --build
+docker compose run --rm seed-prompts && docker compose run --rm ingest
 ```

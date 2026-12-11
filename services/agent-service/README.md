@@ -1,8 +1,9 @@
 # agent-service
 
-The orchestrator (`create_agent`) with a RAG graph and a web agent, served over A2A. Its tools come from the MCP servers.
+The orchestrator (`create_agent`) with a RAG graph and a web agent, served over A2A. Chat models and MCP tools are reached through the LiteLLM gateway; runs are traced and prompts managed in Langfuse.
 
-- Agent card `/.well-known/agent-card.json`, JSON-RPC `/a2a/jsonrpc/`, health `/health`, port 9999.
-- Env: `GROQ_API_KEY`, `GROQ_MODEL_01`, `GROQ_MODEL_02`, `KNOWLEDGE_MCP_URL`, `WEB_SEARCH_MCP_URL`, `A2A_PUBLIC_URL`.
+- Agent card `/.well-known/agent-card.json`, JSON-RPC `/a2a/jsonrpc/`, health `/health`, port 9999. Registered in LiteLLM as agent `nimbus-assistant`.
+- Env: `LITELLM_BASE_URL`, `LITELLM_API_KEY`, `ORCHESTRATOR_MODEL` / `WORKER_MODEL` (gateway aliases), optional `KNOWLEDGE_MCP_URL` / `WEB_SEARCH_MCP_URL` (default: `{LITELLM_BASE_URL}/mcp/<server>`), optional `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` / `LANGFUSE_BASE_URL` (unset = no tracing, built-in prompts), `A2A_PUBLIC_URL`.
+- `tracing.py`: one Langfuse trace per run (session = A2A context id). `prompts.py`: prompts from Langfuse (label `production`) with built-in fallbacks. `uv run seed-prompts` creates missing prompts.
 - Run from source: `uv sync && uv run agent-service`. REPL: `uv run chat ["question"]`. Tests: `uv run pytest`.
 - `langgraph.json` loads the orchestrator in LangGraph Studio (`langgraph dev`).
