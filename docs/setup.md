@@ -27,37 +27,43 @@ Only the LiteLLM gateway holds the Groq and OpenAI keys. The services hold only 
 
 ## 1. Configure environment variables
 
+Variables live in four `.env` files, each next to its `.env.example`. The root `.env` holds provider keys and app settings; each `infra/` folder owns its own secrets.
+
 ```bash
-cp .env.example .env              # macOS / Linux / Git Bash
-Copy-Item .env.example .env       # PowerShell
+# macOS / Linux / Git Bash
+for d in . infra/platform infra/langfuse infra/litellm; do cp "$d/.env.example" "$d/.env"; done
+# PowerShell
+foreach ($d in '.', 'infra/platform', 'infra/langfuse', 'infra/litellm') { Copy-Item "$d/.env.example" "$d/.env" }
 ```
 
 Fill in every `<...>` placeholder. Generate secrets with `openssl rand -hex 32`. Hex avoids characters that break the connection URLs built from them. Don't quote values.
 
-| Variable | Required | Used by | Description |
-|---|---|---|---|
-| `GROQ_API_KEY` | yes | litellm | Groq API key |
-| `GROQ_MODEL_01` | yes | litellm | Model behind the `orchestrator-llm` alias (e.g. `openai/gpt-oss-120b`) |
-| `GROQ_MODEL_02` | yes | litellm | Model behind the `worker-llm` alias (RAG and web sub-agents, e.g. `openai/gpt-oss-20b`) |
-| `OPENAI_API_KEY` | yes | litellm | OpenAI key for embeddings |
-| `TAVILY_API_KEY` | yes | web-search-mcp | Tavily API key |
-| `LITELLM_MASTER_KEY` | yes | litellm, all clients | Admin key for the gateway (starts with `sk-`). It is also the admin UI password. |
-| `LITELLM_SALT_KEY` | yes | litellm | Encrypts credentials stored in the LiteLLM DB. **Never change it** after first start. |
-| `AGENT_LITELLM_API_KEY`, `KNOWLEDGE_LITELLM_API_KEY`, `BACKEND_LITELLM_API_KEY` | no | agent-service, knowledge-mcp, backend | Per-service virtual keys (see [step 6](#6-per-service-litellm-keys-optional)). Default: the master key. |
-| `PLATFORM_POSTGRES_PASSWORD` | yes | platform-postgres, langfuse, litellm | Password of the platform Postgres (databases `langfuse` and `litellm`) |
-| `REDIS_AUTH` | yes | redis, langfuse, litellm | Redis password |
-| `LANGFUSE_SALT`, `LANGFUSE_NEXTAUTH_SECRET` | yes | langfuse | Random secrets |
-| `LANGFUSE_ENCRYPTION_KEY` | yes | langfuse | Exactly 64 hex characters (`openssl rand -hex 32`) |
-| `CLICKHOUSE_PASSWORD` | yes | clickhouse, langfuse | ClickHouse password |
-| `SEAWEEDFS_ACCESS_KEY`, `SEAWEEDFS_SECRET_KEY` | yes | seaweedfs, langfuse | S3 credentials for the Langfuse blob store |
-| `LANGFUSE_INIT_PROJECT_PUBLIC_KEY` | yes | langfuse, agent-service, litellm | API public key of project *Project-One*; must start with `pk-lf-` |
-| `LANGFUSE_INIT_PROJECT_SECRET_KEY` | yes | langfuse, agent-service, litellm | API secret key; must start with `sk-lf-` |
-| `LANGFUSE_INIT_USER_EMAIL`, `LANGFUSE_INIT_USER_PASSWORD` | yes | langfuse | First admin user of the Langfuse UI |
-| `LANGFUSE_IMAGE_TAG`, `LITELLM_IMAGE_TAG`, `SEAWEEDFS_IMAGE_TAG` | no | compose | Image pins (defaults `4`, `v1.113.2`, `4.57`) |
-| `LANGFUSE_PORT`, `LITELLM_PORT`, `SEAWEEDFS_S3_PORT`, `BACKEND_PORT` | no | compose | Host ports (defaults 3000, 4000, 8333, 8080) |
-| `CORS_ORIGINS` | no | backend | Comma-separated browser origins allowed to call the backend |
+| Variable | File | Required | Used by | Description |
+|---|---|---|---|---|
+| `GROQ_API_KEY` | `.env` | yes | litellm | Groq API key |
+| `GROQ_MODEL_01` | `.env` | yes | litellm | Model behind the `orchestrator-llm` alias (e.g. `openai/gpt-oss-120b`) |
+| `GROQ_MODEL_02` | `.env` | yes | litellm | Model behind the `worker-llm` alias (RAG and web sub-agents, e.g. `openai/gpt-oss-20b`) |
+| `OPENAI_API_KEY` | `.env` | yes | litellm | OpenAI key for embeddings |
+| `TAVILY_API_KEY` | `.env` | yes | web-search-mcp | Tavily API key |
+| `CORS_ORIGINS`, `BACKEND_PORT` | `.env` | no | backend | Allowed browser origins (comma-separated); host port (default 8080) |
+| `PLATFORM_POSTGRES_PASSWORD` | `infra/platform/.env` | yes | platform-postgres, langfuse, litellm | Password of the platform Postgres (databases `langfuse` and `litellm`) |
+| `REDIS_AUTH` | `infra/platform/.env` | yes | redis, langfuse, litellm | Redis password |
+| `LANGFUSE_SALT`, `LANGFUSE_NEXTAUTH_SECRET` | `infra/langfuse/.env` | yes | langfuse | Random secrets |
+| `LANGFUSE_ENCRYPTION_KEY` | `infra/langfuse/.env` | yes | langfuse | Exactly 64 hex characters (`openssl rand -hex 32`) |
+| `CLICKHOUSE_PASSWORD` | `infra/langfuse/.env` | yes | clickhouse, langfuse | ClickHouse password |
+| `SEAWEEDFS_ACCESS_KEY`, `SEAWEEDFS_SECRET_KEY` | `infra/langfuse/.env` | yes | seaweedfs, langfuse | S3 credentials for the Langfuse blob store. The `seaweedfs` container renders them into its S3 identity file (`/tmp/s3.json`) at start; there is no `s3.json` to create. |
+| `LANGFUSE_INIT_PROJECT_PUBLIC_KEY` | `infra/langfuse/.env` | yes | langfuse, agent-service, litellm | API public key of project *Project-One*; must start with `pk-lf-` |
+| `LANGFUSE_INIT_PROJECT_SECRET_KEY` | `infra/langfuse/.env` | yes | langfuse, agent-service, litellm | API secret key; must start with `sk-lf-` |
+| `LANGFUSE_INIT_USER_EMAIL`, `LANGFUSE_INIT_USER_PASSWORD` | `infra/langfuse/.env` | yes | langfuse | First admin user of the Langfuse UI |
+| `LANGFUSE_IMAGE_TAG`, `SEAWEEDFS_IMAGE_TAG`, `LANGFUSE_PORT`, `SEAWEEDFS_S3_PORT` | `infra/langfuse/.env` | no | compose | Image pins (defaults `4`, `4.57`) and host ports (defaults 3000, 8333) |
+| `LITELLM_MASTER_KEY` | `infra/litellm/.env` | yes | litellm, all clients | Admin key for the gateway (starts with `sk-`). It is also the admin UI password. |
+| `LITELLM_SALT_KEY` | `infra/litellm/.env` | yes | litellm | Encrypts credentials stored in the LiteLLM DB. **Never change it** after first start. |
+| `AGENT_LITELLM_API_KEY`, `KNOWLEDGE_LITELLM_API_KEY`, `BACKEND_LITELLM_API_KEY` | `infra/litellm/.env` | no | agent-service, knowledge-mcp, backend | Per-service virtual keys (see [step 6](#6-per-service-litellm-keys-optional)). Default: the master key. |
+| `LITELLM_IMAGE_TAG`, `LITELLM_PORT` | `infra/litellm/.env` | no | compose | Image pin (default `v1.113.2`) and host port (default 4000) |
 
-`.env` is git-ignored, so never commit it. Compose gives each service only the variables it needs. In-network URLs (`DATABASE_URL`, `LITELLM_BASE_URL`, `LANGFUSE_BASE_URL`, `AGENT_SERVICE_URL`, `A2A_PUBLIC_URL`) are set by `docker-compose.yml`. They matter only when you run a service outside Docker (see the commented lines in `.env.example`).
+The root `docker-compose.yml` hands each `include` only the `.env` files it needs, for interpolation: platform reads `infra/platform/.env`; langfuse adds `infra/langfuse/.env`; litellm adds `infra/litellm/.env`; our services (`services/compose.yml`) read the langfuse and litellm files. The root `.env` is always read and wins if the same name is set twice.
+
+All `.env` files are git-ignored, so never commit them. Compose gives each service only the variables it needs. In-network URLs (`DATABASE_URL`, `LITELLM_BASE_URL`, `LANGFUSE_BASE_URL`, `AGENT_SERVICE_URL`, `A2A_PUBLIC_URL`) are set by `services/compose.yml`. They matter only when you run a service outside Docker (see the commented lines in `.env.example`).
 
 Langfuse **headless initialization** runs on the first start of an empty database. It creates:
 - the organization **Demo-org**
@@ -73,13 +79,14 @@ docker compose up -d --build
 docker compose ps          # wait until every service shows "healthy" (first start: ~2-4 min)
 ```
 
-The root `docker-compose.yml` includes three files from `infra/`:
+The root `docker-compose.yml` only includes other compose files:
 
 | File | Services |
 |---|---|
 | `infra/platform/compose.yml` | `platform-postgres` (Postgres 17, databases `langfuse` + `litellm`), `redis` |
 | `infra/langfuse/compose.yml` | `langfuse-web`, `langfuse-worker`, `clickhouse`, `seaweedfs` and the one-shot `seaweedfs-init`, which creates the `langfuse` bucket |
 | `infra/litellm/compose.yml` | `litellm`, configured by `infra/litellm/config.yaml` |
+| `services/compose.yml` | our services: `pgvector`, `knowledge-mcp`, `web-search-mcp`, `agent-service`, `backend`, and the one-shot `ingest` / `seed-prompts` (profile `tools`) |
 
 **Startup order** follows healthchecks:
 1. The datastores.
@@ -104,6 +111,7 @@ The MCP servers, ClickHouse, Redis and the platform Postgres are reachable only 
 ## 3. Seed the prompts and load the knowledge base
 
 ```bash
+docker compose --profile tools build   # after code changes: up --build skips these one-shot jobs
 docker compose run --rm seed-prompts   # creates the 5 agent prompts in Langfuse (label "production")
 docker compose run --rm ingest         # embeds the corpus through LiteLLM into pgvector
 ```
@@ -182,7 +190,7 @@ curl -X POST http://localhost:4000/key/generate -H "Authorization: Bearer $LITEL
 # backend:       {"key_alias": "backend"}
 ```
 
-Put the returned keys in `.env` as `AGENT_LITELLM_API_KEY`, `KNOWLEDGE_LITELLM_API_KEY` and `BACKEND_LITELLM_API_KEY`, then run `docker compose up -d`. To restrict which MCP servers and agents a key may use, edit the key in the admin UI (`/ui`, *Virtual Keys*). The API field names change between LiteLLM versions, so check the docs for your pinned version.
+Put the returned keys in `infra/litellm/.env` as `AGENT_LITELLM_API_KEY`, `KNOWLEDGE_LITELLM_API_KEY` and `BACKEND_LITELLM_API_KEY`, then run `docker compose up -d`. To restrict which MCP servers and agents a key may use, edit the key in the admin UI (`/ui`, *Virtual Keys*). The API field names change between LiteLLM versions, so check the docs for your pinned version.
 
 ## Changing models or providers
 
@@ -192,13 +200,14 @@ Edit `infra/litellm/config.yaml` and restart the gateway (`docker compose restar
 
 | Symptom | Cause / fix |
 |---|---|
-| `variable is not set` / `required variable ... is missing` when running compose | `.env` is missing the named variable. Copy it from `.env.example`. |
+| `variable is not set` / `required variable ... is missing` when running compose | A `.env` is missing the named variable. Check the table in step 1 for which file it belongs in, and copy it from that folder's `.env.example`. A missing `infra/*/.env` file fails with `env file ... not found`. |
 | `ConfigError: Environment variable X is not set` | Same, when running outside Docker; or the value still holds the `<...>` placeholder. |
 | `platform-postgres` unhealthy on the very first start | First-time init is slow on Docker Desktop. Run `docker compose up -d` again; the healthcheck allows 2 min. |
 | Langfuse login fails / no project *Project-One* | Headless init only runs on an empty database. Reset the volumes (see below) after changing `LANGFUSE_INIT_*`. |
 | Traces missing in Langfuse | Ingestion is asynchronous (about 10-60 s). Check `docker compose logs langfuse-worker`, and that `LANGFUSE_INIT_PROJECT_*` keys match the project's keys. |
+| `ingest` / `seed-prompts` fails with an old error (e.g. asks for `OPENAI_API_KEY`) | Their images are in the `tools` profile, so `docker compose up --build` doesn't rebuild them. Run `docker compose --profile tools build ingest seed-prompts`. |
 | Agent answers "could not find information" for a Nimbus question | Run `docker compose run --rm ingest`; the collection is empty. |
-| `/chat` returns 502 | agent-service is down, or the agent run failed. Check `docker compose logs agent-service litellm`; a 401 from Groq or OpenAI means a wrong provider key in `.env`. |
+| `/chat` returns 502 | agent-service is down, or the agent run failed. Check `docker compose logs agent-service litellm`; a 401 from Groq or OpenAI means a wrong provider key in the root `.env`. |
 | `/chat` returns 504 | The agent took longer than `AGENT_TIMEOUT_SECONDS` (default 120). |
 | HTTP 429 from Groq | Free-tier rate limit. LiteLLM retries twice and falls back from `worker-llm` to `orchestrator-llm`; otherwise wait a minute. |
 | 401 from LiteLLM | The service's LiteLLM key is wrong or lacks access to the model, MCP server or agent. |

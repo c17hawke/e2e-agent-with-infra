@@ -16,7 +16,8 @@ Update when a risk appears, changes or is resolved.
 | Langfuse platform is single-node (one ClickHouse, one SeaweedFS, no backups) | Trace and prompt loss on disk failure | Fine for dev/demo; production: Langfuse Helm chart or managed ClickHouse + S3, and backups | Open |
 | Langfuse unavailable | No traces; prompts not refreshed | Tracing is optional and never fails a request; prompts fall back to built-in defaults | Mitigated |
 | Platform footprint (13 containers, about 6 GB RAM) | Slow or failing first start on small machines | Healthcheck start periods; documented RAM; datastores can be disabled only together with their tool | Open |
-| `LITELLM_SALT_KEY` / `LANGFUSE_ENCRYPTION_KEY` lost or changed | Stored credentials become unreadable | Treat as permanent secrets; documented in `.env.example` | Open |
+| `LITELLM_SALT_KEY` / `LANGFUSE_ENCRYPTION_KEY` lost or changed | Stored credentials become unreadable | Treat as permanent secrets; documented in `infra/litellm/.env.example` and `infra/langfuse/.env.example` | Open |
+| Secrets spread over four `.env` files | A missing or stale infra `.env` stops compose; a name set in two files resolves silently | Compose fails fast naming the variable or file; each secret is defined in one file only; root `.env` wins on clashes (documented in `docs/setup.md`) | Mitigated |
 | Agent card URL is fixed to `http://agent-service:9999` | Direct clients outside compose can't follow it | Use the gateway (it rewrites the card URL), or set `A2A_PUBLIC_URL` | Mitigated |
 
 ## Review: reliability, maintainability, scalability

@@ -1,6 +1,6 @@
 # e2e-agent-with-infra
 
-A multi-service agent system built with **LangGraph 1.x**, **LangChain 1.x**, **A2A** and **MCP**, behind a **LiteLLM** AI gateway and observed with self-hosted **Langfuse**. Each service has its own folder, dependencies and Docker image; one root `docker-compose.yml` runs them all.
+A multi-service agent system built with **LangGraph 1.x**, **LangChain 1.x**, **A2A** and **MCP**, behind a **LiteLLM** AI gateway and observed with self-hosted **Langfuse**. Each service has its own folder, dependencies and Docker image; one root `docker-compose.yml` includes `infra/*/compose.yml` and `services/compose.yml` and runs them all.
 
 | Service | What it does |
 |---|---|
@@ -33,7 +33,8 @@ Design: [docs/HLD.md](docs/HLD.md) · Contracts: [docs/specs.md](docs/specs.md) 
 > Full guide with prerequisites, environment variables and troubleshooting: **[docs/setup.md](docs/setup.md)**.
 
 ```bash
-cp .env.example .env                    # then fill in the provider keys and generate the secrets
+cp .env.example .env                    # provider keys (Groq, OpenAI, Tavily)
+for d in platform langfuse litellm; do cp infra/$d/.env.example infra/$d/.env; done  # generate the secrets
 docker compose up -d --build            # wait until `docker compose ps` shows everything healthy
 docker compose run --rm seed-prompts    # create the agent prompts in Langfuse
 docker compose run --rm ingest          # load the knowledge base (first time, or after editing data)

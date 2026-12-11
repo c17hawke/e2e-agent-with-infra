@@ -82,9 +82,9 @@ sequenceDiagram
 
 ## Deployment
 
-- One root `docker-compose.yml` with our services; it `include`s `infra/platform`, `infra/langfuse` and `infra/litellm`. Each service builds from its own folder.
+- The root `docker-compose.yml` only `include`s `infra/platform`, `infra/langfuse`, `infra/litellm` and `services/compose.yml` (our services). Each service builds from its own folder.
 - Start order by healthchecks: datastores, then Langfuse and LiteLLM, then the MCP servers, then agent-service, then backend. One-shot jobs: `seaweedfs-init` (bucket, automatic), `ingest` and `seed-prompts` (profile `tools`).
-- Each container gets only its own variables from the root `.env`. Provider keys (Groq, OpenAI) live only in LiteLLM.
+- Variables: the root `.env` holds provider keys and app settings; each `infra/` folder owns its secrets in its own `.env` (template `.env.example` beside it). Each include reads only the `.env` files it needs, for interpolation, and each container gets only its own variables. Provider keys (Groq, OpenAI) live only in LiteLLM.
 - Published ports: backend 8080, Langfuse 3000, LiteLLM 4000, SeaweedFS S3 8333 (browser media uploads), agent-service 9999 (dev), pgvector 5433 (dev). MCP servers, ClickHouse, Redis and platform-postgres are internal.
 - Image pins: Langfuse `4`, LiteLLM `v1.113.2`, SeaweedFS `4.57`, ClickHouse `26.3.62.3`.
 

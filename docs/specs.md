@@ -32,7 +32,7 @@ Current specifications and design decisions. Update this file after every spec o
 | litellm | `LITELLM_MASTER_KEY`, `LITELLM_SALT_KEY`, `DATABASE_URL`, `GROQ_API_KEY`, `GROQ_MODEL_01` / `_02` (as `groq/<model>`), `OPENAI_API_KEY`, Redis, `LANGFUSE_PUBLIC_KEY` / `_SECRET_KEY`, `LANGFUSE_OTEL_HOST`, `LITELLM_OTEL_V2=true` |
 | langfuse-web / worker | `DATABASE_URL`, `SALT`, `ENCRYPTION_KEY`, `NEXTAUTH_SECRET`, `CLICKHOUSE_*`, `REDIS_*`, `LANGFUSE_S3_{EVENT_UPLOAD,MEDIA_UPLOAD,BATCH_EXPORT}_*` (SeaweedFS, path-style), `LANGFUSE_INIT_*` (org `demo-org`/Demo-org, project `project-one`/Project-One, keys, admin user) |
 
-Compose reads the root `.env` and passes each service only its own variables.
+Compose reads the root `.env` (provider keys, app settings) plus, per include, `infra/platform/.env`, `infra/langfuse/.env` and `infra/litellm/.env` (platform secrets; see `docs/setup.md` for which variable lives where). It passes each service only its own variables. The root `.env` wins on a name clash.
 
 ## Contracts
 
@@ -79,6 +79,7 @@ Compose reads the root `.env` and passes each service only its own variables.
 
 | Date | Change |
 |---|---|
+| 2026-12-11 | Platform secrets moved from the root `.env` to `infra/platform/.env`, `infra/langfuse/.env`, `infra/litellm/.env` (each with `.env.example`); our services moved from the root compose to `services/compose.yml`, so the root compose only includes. Verified end to end: all 13 containers healthy, gateway models/MCP/agent/embeddings, prompts seeded, 22 chunks ingested, KB and web answers through the backend, traces in Langfuse. |
 | 2026-12-11 | Added LiteLLM gateway (models, embeddings, MCP, A2A) and self-hosted Langfuse v4 (tracing, prompt management) with platform Postgres, Redis, ClickHouse and SeaweedFS. Backend, agent-service and knowledge-mcp now call through LiteLLM; `langchain-groq` removed. Verified with an isolated stack: headless init, model/MCP/agent registration, MCP tool listing and key auth through the gateway, A2A streaming through the gateway (to a 401 from Groq with dummy keys), traces with session, prompt links and gateway generations. |
 | 2026-12-11 | Orchestrator exposed over A2A in a container (single package). |
 | 2026-12-11 | Embeddings moved from local sentence-transformers to OpenAI `text-embedding-3-small`; image 12.4 GB to 644 MB. |
