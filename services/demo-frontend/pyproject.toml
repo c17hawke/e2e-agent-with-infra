@@ -1,0 +1,30 @@
+[project]
+name = "demo-frontend"
+version = "0.1.0"
+description = "Streamlit demo UI for the Nimbus assistant (backend chat, memory, MCP tools)"
+requires-python = ">=3.13"
+dependencies = [
+    "fastmcp>=4.2.8",
+    "httpx>=0.29.0",
+    "python-dotenv>=1.2.4",
+    "streamlit>=1.68.0",
+]
+
+[project.scripts]
+demo-frontend = "demo_frontend.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.9.25,<0.10.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.7",
+]
+
+[tool.uv.build-backend]
+module-name = "demo_frontend"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
