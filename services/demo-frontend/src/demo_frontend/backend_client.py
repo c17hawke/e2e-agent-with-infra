@@ -33,13 +33,23 @@ class Identity:
         return out
 
 
+# Backend error code for a request a gateway guardrail declined (HTTP 422 / SSE error event).
+POLICY_BLOCKED = "policy_blocked"
+
+
 class BackendError(Exception):
     """A non-2xx answer from the backend (or a failure to reach it)."""
 
-    def __init__(self, status: int | None, detail: str) -> None:
+    def __init__(self, status: int | None, detail: str, code: str | None = None) -> None:
         super().__init__(f"{status or 'network'}: {detail}")
         self.status = status
         self.detail = detail
+        self.code = code
+
+    @property
+    def blocked(self) -> bool:
+        """True when a guardrail declined the request (not a failure)."""
+        return self.code == POLICY_BLOCKED
 
 
 @dataclass(frozen=True)
@@ -82,6 +92,18 @@ def parse_sse(lines: Iterable[str]) -> Iterator[StreamEvent]:
             data.append(line[len("data:") :].lstrip())
     if data:  # the stream ended without a trailing blank line
         yield _make_event(event, data)
+
+
+def _error_code(response: httpx.Response) -> str | None:
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    return body.get("code") if isinstance(body, dict) else None
+
+
+def _error(response: httpx.Response) -> BackendError:
+    return BackendError(response.status_code, _error_detail(response), _error_code(response))
 
 
 def _error_detail(response: httpx.Response) -> str:
@@ -148,7 +170,7 @@ class BackendClient:
         except httpx.HTTPError as exc:
             raise BackendError(None, str(exc) or type(exc).__name__) from exc
         if response.status_code != 200:
-            raise BackendError(response.status_code, _error_detail(response))
+            raise _error(response)
         data = response.json()
         return ChatResult(answer=data["answer"], conversation_id=data["conversation_id"])
 
@@ -166,7 +188,7 @@ class BackendClient:
                 ) as response:
                     if response.status_code != 200:
                         response.read()
-                        raise BackendError(response.status_code, _error_detail(response))
+                        raise _error(response)
                     yield from parse_sse(response.iter_lines())
         except httpx.HTTPError as exc:
             raise BackendError(None, str(exc) or type(exc).__name__) from exc

@@ -49,11 +49,14 @@ with st.container(horizontal=True, vertical_alignment="center"):
 
 
 def _render(index: int, record: dict) -> None:
-    state = "error" if record["error"] else "complete"
+    blocked = record.get("blocked", False)
+    state = "error" if record["error"] and not blocked else "complete"
     label = f"{index}. {record['identity']} · conversation {record['conversation']}"
     with st.status(label, type="step", state=state, expanded=True):
         st.markdown(f"**Asked:** {record['message']}")
-        if record["error"]:
+        if blocked:
+            st.warning(record["answer"], title="Request declined", icon=":material/block:")
+        elif record["error"]:
             st.error(record["answer"], title=record["error"], icon=":material/error:")
         else:
             st.markdown(f"**Answer:** {record['answer']}")
@@ -84,9 +87,10 @@ if run:
                     step.message, identity, conversations.get(step.conversation)
                 )
                 conversations.setdefault(step.conversation, result.conversation_id)
-                answer, error = result.answer, None
+                answer, error, blocked = result.answer, None, False
             except BackendError as exc:
                 answer, error = exc.detail, f"Backend error {exc.status or '(unreachable)'}"
+                blocked = exc.blocked
         record = {
             "identity": identity.key,
             "conversation": step.conversation,
@@ -95,6 +99,7 @@ if run:
             "expect": step.expect,
             "answer": answer,
             "error": error,
+            "blocked": blocked,
             "seconds": round(time.monotonic() - start, 1),
         }
         records.append(record)

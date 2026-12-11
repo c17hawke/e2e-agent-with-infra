@@ -139,6 +139,34 @@ def test_chat_shows_backend_errors():
     assert any("Invalid X-User-Id" in e.value for e in at.error)
 
 
+REFUSAL = "Sorry, I can't help with that request."
+
+
+def test_chat_shows_policy_block_as_warning_not_error():
+    backend = FakeBackend(fail=BackendError(422, REFUSAL, code="policy_blocked"))
+    at = _app(backend, FakeGateway())
+    at.toggle(key="stream_mode").set_value(False).run()
+    at.chat_input[0].set_value("my card is 4111 1111 1111 1111").run()
+    assert not at.exception
+    assert any(REFUSAL in w.value for w in at.warning)
+    assert not at.error
+
+
+def test_streamed_policy_block_is_a_warning(fakes):
+    backend, gateway = fakes
+
+    def blocked(message, identity, conversation_id=None):
+        yield StreamEvent("error", {"status": 422, "detail": REFUSAL, "code": "policy_blocked"})
+
+    backend.stream_chat = blocked
+    at = _app(backend, gateway)
+    at.segmented_control(key="prompt_group").set_value("Guardrails: blocked").run()
+    at.button(key="preset_Guardrails: blocked_0").click().run()
+    assert not at.exception
+    assert any(REFUSAL in w.value for w in at.warning)
+    assert not at.error
+
+
 def test_new_conversation_starts_without_id(fakes):
     backend, gateway = fakes
     at = _app(backend, gateway)
@@ -210,3 +238,22 @@ def test_system_page_tiles_and_try_in_chat(fakes):
     at.button(key="try_kb_0").click().run()
     assert not at.exception
     assert backend.calls and backend.calls[0][0] == "Who is the CEO of Nimbus?"
+
+
+def test_guardrail_scenario_shows_declined_steps():
+    class PartlyBlocked(FakeBackend):
+        def chat(self, message, identity, conversation_id=None):
+            if "4111" in message or "DAN" in message:
+                self.calls.append((message, identity.key, conversation_id))
+                raise BackendError(422, REFUSAL, code="policy_blocked")
+            return super().chat(message, identity, conversation_id)
+
+    backend = PartlyBlocked()
+    at = _app(backend, FakeGateway())
+    at.switch_page("app_pages/scenarios.py").run()
+    at.selectbox(key="scenario_title").select("Guardrails").run()
+    at.button(key="scenario_run").click().run()
+    assert not at.exception
+    assert len(backend.calls) == 3
+    assert sum(REFUSAL in w.value for w in at.warning) == 2
+    assert not at.error

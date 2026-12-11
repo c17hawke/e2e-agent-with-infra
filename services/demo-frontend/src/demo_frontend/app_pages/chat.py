@@ -6,7 +6,7 @@ import uuid
 import streamlit as st
 
 from demo_frontend import ui
-from demo_frontend.backend_client import BackendError
+from demo_frontend.backend_client import POLICY_BLOCKED, BackendError
 from demo_frontend.presets import CHAT_PROMPTS
 
 clients = ui.get_clients()
@@ -79,7 +79,9 @@ for msg in messages:
                 for step in steps:
                     with st.status(step["label"], type="step", state="complete"):
                         st.caption(step["detail"])
-        if msg.get("error"):
+        if msg.get("blocked"):
+            st.warning(msg["content"], title="Request declined", icon=":material/block:")
+        elif msg.get("error"):
             st.error(msg["content"], title=msg["error"], icon=":material/error:")
         else:
             st.markdown(msg["content"])
@@ -90,7 +92,7 @@ for msg in messages:
 
 def _stream_reply(prompt: str) -> dict:
     steps: list[dict] = []
-    answer, error = "", None
+    answer, error, blocked = "", None, False
     start = time.monotonic()
     with st.status(":shimmer[Thinking]", type="compact", expanded=True) as thinking:
         try:
@@ -109,17 +111,21 @@ def _stream_reply(prompt: str) -> dict:
                 elif event.event == "error":
                     error = f"Agent error {event.data.get('status', '')}".strip()
                     answer = str(event.data.get("detail", "The agent failed."))
+                    blocked = event.data.get("code") == POLICY_BLOCKED
         except BackendError as exc:
             error, answer = f"Backend error {exc.status or '(unreachable)'}", exc.detail
+            blocked = exc.blocked
         seconds = round(time.monotonic() - start, 1)
+        outcome = "Declined" if blocked else "Failed" if error else "Answered"
         thinking.update(
-            label=f"{'Failed' if error else 'Answered'} in {seconds} s",
-            state="error" if error else "complete",
+            label=f"{outcome} in {seconds} s",
+            state="error" if error and not blocked else "complete",
             expanded=False,
         )
     return {
         "content": answer or "(empty answer)",
         "error": error,
+        "blocked": blocked,
         "steps": steps,
         "seconds": seconds,
         "mode": "stream",
@@ -132,11 +138,19 @@ def _blocking_reply(prompt: str) -> dict:
         with st.spinner("Waiting for POST /chat …"):
             result = clients.backend.chat(prompt, identity, chat["conversation_id"])
         chat["conversation_id"] = result.conversation_id
-        content, error = result.answer, None
+        content, error, blocked = result.answer, None, False
     except BackendError as exc:
         content, error = exc.detail, f"Backend error {exc.status or '(unreachable)'}"
+        blocked = exc.blocked
     seconds = round(time.monotonic() - start, 1)
-    return {"content": content, "error": error, "steps": [], "seconds": seconds, "mode": "blocking"}
+    return {
+        "content": content,
+        "error": error,
+        "blocked": blocked,
+        "steps": [],
+        "seconds": seconds,
+        "mode": "blocking",
+    }
 
 
 prompt = st.chat_input(f"Ask as {identity.key}", submit_mode="disable")

@@ -89,6 +89,22 @@ def test_chat_errors(status, body, detail):
     assert info.value.detail == detail
 
 
+def test_policy_block_carries_code():
+    body = {"detail": "Sorry, I can't help with that request.", "code": "policy_blocked"}
+    client = _client(lambda request: httpx.Response(422, json=body))
+    with pytest.raises(BackendError) as info:
+        client.chat("x", ALICE)
+    assert info.value.blocked and info.value.code == "policy_blocked"
+    assert info.value.detail == body["detail"]
+
+
+def test_other_errors_are_not_blocks():
+    client = _client(lambda request: httpx.Response(502, json={"detail": "down"}))
+    with pytest.raises(BackendError) as info:
+        client.chat("x", ALICE)
+    assert not info.value.blocked and info.value.code is None
+
+
 def test_network_error_has_no_status():
     def handler(request):
         raise httpx.ConnectError("refused")
