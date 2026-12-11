@@ -21,6 +21,7 @@ DEFAULT_AGENT_SERVICE_URL = "http://agent-service:9999"
 @dataclass(frozen=True)
 class Settings:
     agent_service_url: str
+    agent_service_api_key: str | None
     cors_origins: list[str]
     request_timeout: float
 
@@ -29,6 +30,8 @@ def get_settings() -> Settings:
     origins = os.getenv("CORS_ORIGINS", "")
     return Settings(
         agent_service_url=os.getenv("AGENT_SERVICE_URL", "").strip() or DEFAULT_AGENT_SERVICE_URL,
+        # LiteLLM key when AGENT_SERVICE_URL is the LiteLLM A2A gateway (/a2a/<agent>).
+        agent_service_api_key=os.getenv("AGENT_SERVICE_API_KEY", "").strip() or None,
         cors_origins=[o.strip() for o in origins.split(",") if o.strip()],
         request_timeout=float(os.getenv("AGENT_TIMEOUT_SECONDS", "120")),
     )

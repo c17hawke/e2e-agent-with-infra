@@ -28,7 +28,11 @@ def _sse(event: str, data: dict) -> str:
 def create_app(agent: AgentClient | None = None) -> FastAPI:
     """Build the app. ``agent`` is injectable (tests pass a fake)."""
     settings = get_settings()
-    agent = agent or AgentClient(settings.agent_service_url, settings.request_timeout)
+    agent = agent or AgentClient(
+        settings.agent_service_url,
+        settings.request_timeout,
+        api_key=settings.agent_service_api_key,
+    )
     app = FastAPI(title="Chat backend")
 
     if settings.cors_origins:
