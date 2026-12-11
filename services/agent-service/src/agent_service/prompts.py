@@ -23,6 +23,7 @@ RAG_REWRITE_QUERY = "rag-rewrite-query"
 RAG_GRADE_DOCUMENT = "rag-grade-document"
 RAG_ANSWER = "rag-answer"
 WEB_AGENT_SYSTEM = "web-agent-system"
+ORCHESTRATOR_MEMORY = "orchestrator-memory"
 
 DEFAULT_PROMPTS: dict[str, str] = {
     ORCHESTRATOR_SYSTEM: """You are the orchestrator of a small team of agents.
@@ -58,6 +59,13 @@ Rules:
         "information on the internet. Search before answering, prefer recent and authoritative "
         "sources, and finish with a concise answer followed by a 'Sources:' list of URLs."
     ),
+    ORCHESTRATOR_MEMORY: """Memory tools:
+- remember: when the user tells you a durable fact or preference about themselves (name, role, \
+team, preferred answer style, ongoing project), save it as one short statement. Do not save \
+small talk, questions, things that only matter for this conversation, or any secret or \
+sensitive data (passwords, keys, health, financial details).
+- recall: look up what you know about the user when it would change your answer and it is not \
+already listed below.""",
 }
 
 
