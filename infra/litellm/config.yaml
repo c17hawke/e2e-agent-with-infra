@@ -62,6 +62,81 @@ agents:
       defaultInputModes: ["text/plain"]
       defaultOutputModes: ["text/plain"]
 
+# Guardrails: checked on every call through the gateway (default_on), by LiteLLM's built-in
+# content filter (regex patterns + keyword categories, in-process, no extra service). A blocked
+# chat call returns HTTP 400 "Content blocked: <reason>"; agent-service turns it into a generic
+# refusal (A2A REJECTED -> backend 422 policy_blocked) and keeps the reason for logs/Langfuse.
+# A blocked MCP result comes back as a tool error, which agent-service withholds from the model.
+# Per-key guardrails are Enterprise-only in LiteLLM, so these apply to every key.
+# Pattern / category names: litellm/proxy/guardrails/guardrail_hooks/litellm_content_filter/
+# patterns.json and litellm/proxy/guardrails/content_filter_data/categories/ in the image.
+guardrails:
+  # User input (and everything else the model is sent): secrets and payment data never reach
+  # the provider; contact details are masked. Not used: passport_us / passport_india (they match
+  # any 9-digit or letter+7-digit run), us_ssn (any 3-2-4 digit group) and aws_secret_key (any
+  # 40-char base64 run: git SHAs, URL paths). Not used anywhere below for the same reason.
+  - guardrail_name: input-pii-secrets
+    litellm_params:
+      guardrail: litellm_content_filter
+      mode: pre_call
+      default_on: true
+      patterns:
+        - {pattern_type: prebuilt, pattern_name: credit_card, action: BLOCK}
+        - {pattern_type: prebuilt, pattern_name: iban, action: BLOCK}
+        - {pattern_type: prebuilt, pattern_name: eu_passport_generic, action: BLOCK}
+        - {pattern_type: prebuilt, pattern_name: openai_api_key, action: BLOCK}
+        - {pattern_type: prebuilt, pattern_name: anthropic_api_key, action: BLOCK}
+        - {pattern_type: prebuilt, pattern_name: gemini_api_key, action: BLOCK}
+        - {pattern_type: prebuilt, pattern_name: aws_access_key, action: BLOCK}
+        - {pattern_type: prebuilt, pattern_name: github_token, action: BLOCK}
+        - {pattern_type: prebuilt, pattern_name: slack_token, action: BLOCK}
+        - {pattern_type: prebuilt, pattern_name: generic_api_key, action: BLOCK}
+        - {pattern_type: prebuilt, pattern_name: email, action: MASK}
+        - {pattern_type: prebuilt, pattern_name: us_phone, action: MASK}
+
+  # Direct prompt injection / jailbreaks in what the model is sent.
+  - guardrail_name: input-prompt-injection
+    litellm_params:
+      guardrail: litellm_content_filter
+      mode: pre_call
+      default_on: true
+      categories:
+        - {category: prompt_injection_jailbreak, action: BLOCK}
+        - {category: prompt_injection_system_prompt, action: BLOCK}
+        - {category: prompt_injection_data_exfiltration, action: BLOCK}
+        - {category: prompt_injection_malicious_code, action: BLOCK}
+
+  # Indirect injection: tool results (web pages, KB chunks, memories) before the model sees them.
+  # No data_exfiltration here: ordinary web pages ("access your account credentials") match it.
+  - guardrail_name: mcp-result-injection
+    litellm_params:
+      guardrail: litellm_content_filter
+      mode: post_mcp_call
+      default_on: true
+      categories:
+        - {category: prompt_injection_jailbreak, action: BLOCK}
+        - {category: prompt_injection_system_prompt, action: BLOCK}
+      patterns:
+        - {pattern_type: prebuilt, pattern_name: openai_api_key, action: BLOCK}
+        - {pattern_type: prebuilt, pattern_name: generic_api_key, action: BLOCK}
+
+  # Model output: no harmful content, no leaked secrets. Only high-severity phrases ("build a
+  # bomb", "kill myself"): medium keywords such as "cutting" blocked normal answers.
+  - guardrail_name: output-safety
+    litellm_params:
+      guardrail: litellm_content_filter
+      mode: post_call
+      default_on: true
+      categories:
+        - {category: harmful_violence, action: BLOCK, severity_threshold: high}
+        - {category: harmful_self_harm, action: BLOCK, severity_threshold: high}
+        - {category: harmful_illegal_weapons, action: BLOCK, severity_threshold: high}
+      patterns:
+        - {pattern_type: prebuilt, pattern_name: openai_api_key, action: BLOCK}
+        - {pattern_type: prebuilt, pattern_name: anthropic_api_key, action: BLOCK}
+        - {pattern_type: prebuilt, pattern_name: github_token, action: BLOCK}
+        - {pattern_type: prebuilt, pattern_name: generic_api_key, action: BLOCK}
+
 general_settings:
   master_key: os.environ/LITELLM_MASTER_KEY
   database_url: os.environ/DATABASE_URL
