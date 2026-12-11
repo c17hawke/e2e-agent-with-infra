@@ -11,7 +11,7 @@ flowchart LR
     DF -. "MCP admin + raw tools, agent card<br/>LiteLLM key" .-> GW
     BE -- "A2A /a2a/nimbus-assistant<br/>metadata: tenant_id, user_id" --> GW
     EXT["Other clients<br/>(A2A agents, MCP clients)"] -. "LiteLLM key" .-> GW
-    GW["LiteLLM gateway :4000<br/>models, MCP, A2A, keys, spend"] -- "A2A JSON-RPC + SSE" --> AG
+    GW["LiteLLM gateway :4000<br/>models, MCP, A2A, keys, spend,<br/>guardrails (content filter)"] -- "A2A JSON-RPC + SSE" --> AG
     subgraph AG["agent-service :9999"]
         direction TB
         EX["A2A executor<br/>thread_id = tenant:user:contextId"] --> O["Orchestrator<br/>create_agent + memory middleware"]
@@ -53,14 +53,14 @@ Short-term memory (conversation checkpoints) lives in `agent-redis`; long-term p
 | Component | Folder | Role |
 |---|---|---|
 | demo-frontend | `services/demo-frontend` | Streamlit demo UI with pre-canned inputs (`presets.py`): chat through the backend only (stream or blocking, identity presets, conversations); memory admin, raw knowledge/web tools and the agent card through the gateway (`gateway.py`); scripted isolation and memory scenarios |
-| backend | `services/backend` | Chat API (`/chat`, `/chat/stream`). Reads `X-Tenant-Id` / `X-User-Id` (`identity.py`) and sends them as A2A metadata through LiteLLM; never imports LangGraph |
-| agent-service | `services/agent-service` | Orchestrator, RAG graph and web agent over A2A. Holds only a LiteLLM key and Langfuse keys; `tracing.py`, `prompts.py`, `checkpointer.py` (Redis or in-memory), `context.py` (tenant/user), `memory.py` (recall middleware, `remember` / `recall` tools) |
+| backend | `services/backend` | Chat API (`/chat`, `/chat/stream`). Reads `X-Tenant-Id` / `X-User-Id` (`identity.py`) and sends them as A2A metadata through LiteLLM; maps a `REJECTED` task to 422 `policy_blocked`; never imports LangGraph |
+| agent-service | `services/agent-service` | Orchestrator, RAG graph and web agent over A2A. Holds only a LiteLLM key and Langfuse keys; `tracing.py`, `prompts.py`, `checkpointer.py` (Redis or in-memory), `context.py` (tenant/user), `memory.py` (recall middleware, `remember` / `recall` tools), `guardrails.py` (spots gateway blocks: roll back the turn, `REJECTED` with a generic refusal) |
 | knowledge-mcp | `services/knowledge-mcp` | `search_knowledge_base` tool, pgvector access, ingest; embeddings via LiteLLM |
 | web-search-mcp | `services/web-search-mcp` | `web_search` tool over Tavily |
 | memory-mcp | `services/memory-mcp` | Per-user long-term memory tools (`save_memory`, `search_memories`, `list_memories`, `delete_memory`, `forget_user`) over a LangGraph `AsyncPostgresStore` with a pgvector index; embeddings via LiteLLM |
 | agent-redis | `services/compose.yml` (`redis:8.2`) | Conversation checkpoints (`AsyncRedisSaver`, TTL), separate from the platform Redis |
 | pgvector | `services/pgvector` | Postgres 17 + `vector`: app data (`vectordb`) and long-term memory (`memorydb`) |
-| LiteLLM | `infra/litellm` | AI gateway: model aliases, retries and fallbacks, MCP gateway, A2A agent gateway, virtual keys, spend, Langfuse logging |
+| LiteLLM | `infra/litellm` | AI gateway: model aliases, retries and fallbacks, MCP gateway, A2A agent gateway, guardrails (`default_on` content filter on input, MCP results, output), virtual keys (`key_policies.json` + `mint_keys.py`), spend, Langfuse logging |
 | Langfuse | `infra/langfuse` | Tracing and prompt management: web, worker, ClickHouse, SeaweedFS (S3), headless init |
 | platform | `infra/platform` | `platform-postgres` (databases `langfuse`, `litellm`) and Redis |
 
@@ -88,6 +88,8 @@ sequenceDiagram
     A-->>B: WORKING "Calling <tool>", artifact "answer", COMPLETED
     A->>L: trace output = answer (batched, async)
     B-->>C: SSE status, answer, done
+    Note over G,A: guardrail block: chat call gets 400 "Content blocked", a blocked MCP result is withheld
+    Note over A,C: on a chat block: turn rolled back, REJECTED (generic refusal), backend 422 policy_blocked, reason only in logs and Langfuse
 ```
 
 ## Deployment
@@ -111,5 +113,7 @@ sequenceDiagram
 - **Identity comes from trusted infrastructure, never the model:** `X-Tenant-Id` / `X-User-Id` become A2A metadata, then LangGraph runtime context; tools read them from there. Threads and memories are namespaced by tenant and user; user `anonymous` gets no long-term memory.
 - **Auth only at the gateway**: LiteLLM keys guard models, MCP and A2A, but agent-service (9999 dev port) and the backend are unauthenticated, so the identity headers are spoofable unless an auth proxy sets them. Not yet verified that the gateway forwards A2A message metadata end to end.
 - **Demo UI outside the product path:** demo-frontend (Streamlit) chats only through the backend, like any client. Memory admin and raw tool calls have no backend API, so it calls the MCP servers through the gateway with its own key (`FRONTEND_LITELLM_API_KEY`). That key can read or erase any user's memories, and the UI has no login, so keep it on localhost or a private network.
+- **Guardrails at the gateway, refusal without the reason:** LiteLLM's built-in content filter (regex and keyword rules, in-process, no extra service) blocks card numbers, IBANs and API keys, masks emails and phones, blocks injection phrases in input and MCP tool results, and blocks harmful or secret output. Per-key guardrails need an Enterprise licence, so all are `default_on`. Users get only "Sorry, I can't help with that request."; clients see `REJECTED` / 422 `policy_blocked`. Limits: no names or addresses (Presidio planned), possible false positives, and emails inside KB chunks are masked too.
+- **Per-service keys as policy:** `infra/litellm/mint_keys.py` applies `key_policies.json` (models, MCP servers, agents, rpm/tpm, budget). Services still fall back to the master key until the keys are minted and set.
 - **LLM response caching** (LiteLLM `cache_params`) is a separate, future concern.
 - **Single-node platform**: the Langfuse compose setup has no HA or backups; production needs the Helm chart or managed ClickHouse and S3.

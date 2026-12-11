@@ -50,6 +50,10 @@ Note: the migration guide was read in full. The other pages were only seen as we
 - [LangGraph persistence](https://docs.langchain.com/oss/python/langgraph/persistence) and [add memory](https://docs.langchain.com/oss/python/langgraph/add-memory): checkpointers and stores (`AsyncRedisSaver`, `AsyncPostgresStore`), `setup()`, semantic index.
 - [Redis Iris](https://redis.io/iris/) and [Redis agent memory](https://redis.io/agent-memory/): managed offering; why it was not used.
 - [redis/agent-memory-server](https://github.com/redis/agent-memory-server): open-source (Apache-2.0) but deprecated per its README; not used.
+- [LiteLLM guardrails quick start](https://docs.litellm.ai/docs/proxy/guardrails/quick_start) and [content filter](https://docs.litellm.ai/docs/proxy/guardrails/litellm_content_filter): `guardrails:` schema, modes (`pre_call`, `post_call`, `post_mcp_call`), `default_on`, prebuilt patterns and categories with BLOCK / MASK. Per-key guardrails are Enterprise-only (confirmed by `premium_user_check("guardrails")` in the v1.113.2 image).
+- [LiteLLM MCP guardrails](https://docs.litellm.ai/docs/mcp_guardrail): `pre_mcp_call` / `post_mcp_call`, a blocked MCP call returns a tool error by default (`mcp_block_behavior`).
+- [LiteLLM PII masking (Presidio)](https://docs.litellm.ai/docs/proxy/guardrails/pii_masking_v2): the NER option for names and addresses, not used yet.
+- [LiteLLM virtual keys](https://docs.litellm.ai/docs/proxy/virtual_keys), [budgets](https://docs.litellm.ai/docs/proxy/budgets), [rate limits](https://docs.litellm.ai/docs/proxy/rate_limits) and [MCP access control](https://docs.litellm.ai/docs/mcp_control): `/key/generate` and `/key/update` with `models`, `rpm_limit`, `tpm_limit`, `max_budget`, `budget_duration`, `object_permission` (`mcp_servers`, `agents`), special values `no-default-models` / `no-mcp-servers`.
 - [LiteLLM caching](https://docs.litellm.ai/docs/proxy/caching): cache types, for the future LLM response caching.
 
 ## Langfuse (self-hosted)

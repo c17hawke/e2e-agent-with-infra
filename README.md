@@ -11,7 +11,7 @@ A multi-service agent system built with **LangGraph 1.x**, **LangChain 1.x**, **
 | [`services/memory-mcp`](services/memory-mcp) | FastMCP server for per-user long-term agent memory (LangGraph store on pgvector, embeddings via the gateway). |
 | [`services/web-search-mcp`](services/web-search-mcp) | FastMCP server over Tavily web search. |
 | [`services/pgvector`](services/pgvector) | Postgres 17 with the `vector` extension (databases `vectordb` and `memorydb`). |
-| [`infra/litellm`](infra/litellm) | LiteLLM gateway: all chat and embedding models (Groq, OpenAI), both MCP servers and the A2A agent, with keys, retries and spend. |
+| [`infra/litellm`](infra/litellm) | LiteLLM gateway: all chat and embedding models (Groq, OpenAI), the MCP servers and the A2A agent, with keys, retries, spend and guardrails (PII, secrets, prompt injection, output checks). Per-service keys: `mint_keys.py`. |
 | [`infra/langfuse`](infra/langfuse) | Langfuse v4 (org *Demo-org*, project *Project-One*): tracing and prompt management, on ClickHouse and SeaweedFS (S3). |
 | [`infra/platform`](infra/platform) | Postgres (Langfuse + LiteLLM databases) and Redis. |
 

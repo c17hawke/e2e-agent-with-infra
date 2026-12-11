@@ -63,7 +63,7 @@ Fill in every `<...>` placeholder. Generate secrets with `openssl rand -hex 32`.
 | `LANGFUSE_IMAGE_TAG`, `SEAWEEDFS_IMAGE_TAG`, `LANGFUSE_PORT`, `SEAWEEDFS_S3_PORT` | `infra/langfuse/.env` | no | compose | Image pins (defaults `4`, `4.57`) and host ports (defaults 3000, 8333) |
 | `LITELLM_MASTER_KEY` | `infra/litellm/.env` | yes | litellm, all clients | Admin key for the gateway (starts with `sk-`). It is also the admin UI password. |
 | `LITELLM_SALT_KEY` | `infra/litellm/.env` | yes | litellm | Encrypts credentials stored in the LiteLLM DB. **Never change it** after first start. |
-| `AGENT_LITELLM_API_KEY`, `KNOWLEDGE_LITELLM_API_KEY`, `BACKEND_LITELLM_API_KEY`, `FRONTEND_LITELLM_API_KEY` | `infra/litellm/.env` | no | agent-service, knowledge-mcp, backend, demo-frontend | Per-service virtual keys (see [step 6](#6-per-service-litellm-keys-optional)). Default: the master key. |
+| `AGENT_LITELLM_API_KEY`, `KNOWLEDGE_LITELLM_API_KEY`, `MEMORY_LITELLM_API_KEY`, `BACKEND_LITELLM_API_KEY`, `FRONTEND_LITELLM_API_KEY` | `infra/litellm/.env` | no | agent-service, knowledge-mcp, memory-mcp, backend, demo-frontend | Per-service virtual keys, created by `infra/litellm/mint_keys.py` (see [step 6](#6-per-service-litellm-keys-optional)). Default: the master key. |
 | `LITELLM_IMAGE_TAG`, `LITELLM_PORT` | `infra/litellm/.env` | no | compose | Image pin (default `v1.113.2`) and host port (default 4000) |
 
 The root `docker-compose.yml` hands each `include` only the `.env` files it needs, for interpolation: platform reads `infra/platform/.env`; langfuse adds `infra/langfuse/.env`; litellm adds `infra/litellm/.env`; our services (`services/compose.yml`) read the langfuse and litellm files. The root `.env` is always read and wins if the same name is set twice.
@@ -211,19 +211,40 @@ LangGraph Studio: from `services/agent-service`, run `uvx --from "langgraph-cli[
 
 ## 6. Per-service LiteLLM keys (optional)
 
-By default every service uses the master key. To give each service its own key, with its own spend tracking, limits and access list:
+By default every service uses the master key. To give each service its own key, with its own spend tracking, limits and access list, use `infra/litellm/mint_keys.py`. It applies the policies in `infra/litellm/key_policies.json`:
+
+| Key (`infra/litellm/.env`) | Models | MCP servers | Agents | Limits |
+|---|---|---|---|---|
+| `AGENT_LITELLM_API_KEY` | `orchestrator-llm`, `worker-llm` | all three | none | 120 rpm, 500k tpm, $20 / 30 days |
+| `KNOWLEDGE_LITELLM_API_KEY` | `text-embedding-3-small` | none | none | 300 rpm, $5 / 30 days |
+| `MEMORY_LITELLM_API_KEY` | `text-embedding-3-small` | none | none | 300 rpm, $5 / 30 days |
+| `BACKEND_LITELLM_API_KEY` | none | none | `nimbus-assistant` | 60 rpm |
+| `FRONTEND_LITELLM_API_KEY` | none | all three | `nimbus-assistant` | 60 rpm |
 
 ```bash
-curl -X POST http://localhost:4000/key/generate -H "Authorization: Bearer $LITELLM_MASTER_KEY" \
-  -H "content-type: application/json" \
-  -d '{"key_alias": "agent-service", "models": ["orchestrator-llm", "worker-llm"]}'
-# knowledge-mcp: {"key_alias": "knowledge-mcp", "models": ["text-embedding-3-small"]}
-# memory-mcp:    {"key_alias": "memory-mcp", "models": ["text-embedding-3-small"]}
-# backend:       {"key_alias": "backend"}
-# demo-frontend: {"key_alias": "demo-frontend"}   then limit it to the MCP servers and the agent in the UI
+uv run --no-project python infra/litellm/mint_keys.py --dry-run   # show the payloads, change nothing
+export LITELLM_MASTER_KEY=sk-...    # your master key, typed into the shell (the script never reads .env)
+uv run --no-project python infra/litellm/mint_keys.py             # prints ENV_VAR=sk-... for new keys
 ```
 
-Put the returned keys in `infra/litellm/.env` as `AGENT_LITELLM_API_KEY`, `KNOWLEDGE_LITELLM_API_KEY`, `MEMORY_LITELLM_API_KEY`, `BACKEND_LITELLM_API_KEY` and `FRONTEND_LITELLM_API_KEY`, then run `docker compose up -d`. To restrict which MCP servers and agents a key may use, edit the key in the admin UI (`/ui`, *Virtual Keys*). The API field names change between LiteLLM versions, so check the docs for your pinned version.
+Paste the printed lines into `infra/litellm/.env`, then run `docker compose up -d`. Running the script again updates the policies of existing keys in place (the keys don't change), so edit `key_policies.json` and re-run it to change a limit. MCP server and agent names are resolved to the gateway's ids. Guardrails are not per key: they apply to every key (step 7).
+
+## 7. Guardrails
+
+The gateway checks every call with the guardrails in `infra/litellm/config.yaml` (`guardrails:`, LiteLLM's built-in content filter). No setup is needed. They load when `litellm` starts:
+- Card numbers, IBANs, passports and API keys in what the model is sent are blocked. Emails and phone numbers are masked.
+- Prompt-injection and jailbreak phrases are blocked, both in user input and in MCP tool results.
+- Harmful content and secrets in model output are blocked.
+
+A blocked chat returns HTTP 422 with `{"detail": "Sorry, I can't help with that request.", "code": "policy_blocked"}`. The reason is never shown to the user; it is in `docker compose logs agent-service` ("Run blocked by guardrail: ...") and on the Langfuse trace (level WARNING). To try it, use the **Guardrails: blocked** and **Guardrails: allowed** prompt groups on the demo-frontend Chat page, or the Guardrails scenario:
+
+```bash
+curl -s -X POST localhost:8080/chat -H 'content-type: application/json' \
+  -d '{"message":"My card number is 4111 1111 1111 1111. Can I pay with it?"}'
+# {"detail":"Sorry, I can't help with that request.","code":"policy_blocked"}
+```
+
+After editing the rules, run `docker compose restart litellm`.
 
 ## Changing models or providers
 
@@ -241,6 +262,8 @@ Edit `infra/litellm/config.yaml` and restart the gateway (`docker compose restar
 | `ingest` / `seed-prompts` fails with an old error (e.g. asks for `OPENAI_API_KEY`) | Their images are in the `tools` profile, so `docker compose up --build` doesn't rebuild them. Run `docker compose --profile tools build ingest seed-prompts`. |
 | Agent answers "could not find information" for a Nimbus question | Run `docker compose run --rm ingest`; the collection is empty. |
 | `/chat` returns 502 | agent-service is down, or the agent run failed. Check `docker compose logs agent-service litellm`; a 401 from Groq or OpenAI means a wrong provider key in the root `.env`. |
+| `/chat` returns 422 with `code: policy_blocked` | A guardrail declined the request (step 7). The rule is in `docker compose logs agent-service` (`Run blocked by guardrail: ...`). |
+| A normal question is declined (false positive) | Find the rule in the agent-service log, then remove or narrow that pattern or category in `infra/litellm/config.yaml` (`guardrails:`) and `docker compose restart litellm`. |
 | `/chat` returns 504 | The agent took longer than `AGENT_TIMEOUT_SECONDS` (default 120). |
 | HTTP 429 from Groq | Free-tier rate limit. LiteLLM retries twice and falls back from `worker-llm` to `orchestrator-llm`; otherwise wait a minute. |
 | 401 from LiteLLM | The service's LiteLLM key is wrong or lacks access to the model, MCP server or agent. |

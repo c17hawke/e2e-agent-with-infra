@@ -48,7 +48,8 @@ docs/                       HLD, specs (this file), setup, risk, reference
 infra/
   platform/                 platform-postgres (initdb: langfuse, litellm dbs), redis
   langfuse/                 langfuse-web, langfuse-worker, clickhouse, seaweedfs (+ init)
-  litellm/                  litellm + config.yaml (models, router, MCP, agents)
+  litellm/                  litellm + config.yaml (models, router, MCP, agents, guardrails),
+                            key_policies.json + mint_keys.py (per-service virtual keys)
 services/
   compose.yml               our services, agent-redis, jobs (profile tools)
   pgvector/                 Dockerfile + initdb (vector ext, memorydb)
@@ -56,7 +57,8 @@ services/
   web-search-mcp/           src/web_search_mcp (server), tests/
   memory-mcp/               src/memory_mcp (server, store), tests/
   agent-service/            src/agent_service (a2a/, agents/, memory, checkpointer, context,
-                            llm, mcp_tools, prompts, tracing, seed_prompts, cli), tests/
+                            guardrails, llm, mcp_tools, prompts, tracing, seed_prompts, cli),
+                            tests/
   backend/                  src/backend (main, identity, agent_client, schemas, config), tests/
   demo-frontend/            src/demo_frontend (streamlit_app, app_pages/, presets, gateway,
                             backend_client, ui), tests/
@@ -225,11 +227,16 @@ sequenceDiagram
     E-->>B: WORKING "Calling <tool>" (per tool call)
     E-->>B: artifact "answer"
     E-->>B: COMPLETED (or FAILED "The agent failed to answer. Try again.")
+    Note over E,B: guardrail block (gateway 400 "Content blocked: ...") -> roll back the turn, REJECTED with the generic refusal
 ```
 
 - `AgentContext(tenant_id, user_id)` is frozen and validated against `[A-Za-z0-9_.-]{1,64}`. `has_long_term_memory` is false for user `anonymous`.
 - The server builds the agent in its lifespan, after `open_checkpointer()` has opened the Redis saver or `InMemorySaver`.
 - An empty question gives `FAILED "Empty question."`.
+- **Guardrail blocks** (`guardrails.py`): `guardrail_block_reason(exc)` walks the exception chain (causes, contexts, exception groups) for the gateway's `Content blocked:` marker (`BLOCK_MARKERS`) and returns the rule that matched. If a run fails with a block, the executor:
+  - logs the reason and calls `RunTrace.set_blocked(reason)`, which records a Langfuse WARNING with `guardrail_blocked: <reason>`
+  - removes the messages the turn added to the thread (`RemoveMessage`). The checkpointer saves the user's message before the model call the gateway rejects, so without this every later turn would resend it and be blocked again.
+  - emits `REJECTED` with `REFUSAL` ("Sorry, I can't help with that request.") and no artifact. The reason never reaches the client.
 
 ### 7.5 Memory (short-term and long-term)
 
@@ -254,7 +261,7 @@ flowchart LR
 ### 7.6 Model client, MCP adapters, tracing, prompts
 
 - **`llm.py`**: `get_chat_model("orchestrator" | "worker")` returns a `GatewayChatModel`, a `ChatOpenAI` on `LITELLM_BASE_URL` that adds the run's Langfuse session metadata to each request. `message_text()` strips `<think>` blocks.
-- **`mcp_tools.py`**: `call_mcp_tool(url, name, args, headers)` opens a FastMCP client for each call. It resolves gateway-prefixed names (`match_tool_name`) and falls back to JSON in text content when the result has no structured output. It also provides `McpRetriever` and `build_web_search_tool`. In tests the URL can be an in-process FastMCP server.
+- **`mcp_tools.py`**: `call_mcp_tool(url, name, args, headers)` opens a FastMCP client for each call. It resolves gateway-prefixed names (`match_tool_name`) and falls back to JSON in text content when the result has no structured output. It also provides `McpRetriever` and `build_web_search_tool`. In tests the URL can be an in-process FastMCP server. A guardrail block on the call or its result raises `ToolResultBlocked`. The web tool then returns `WITHHELD` ("Results withheld by content policy.") to the model, and the retriever returns no documents, so the RAG graph answers "not found". Neither aborts the run.
 - **`tracing.py`**: `trace_run()` creates one trace per run, with a root observation `nimbus-assistant` holding the input and output, session = context id, user = user id, and tags. It also returns the LangChain `CallbackHandler`. If setup fails, the run continues untraced.
 - **`prompts.py`**: `DEFAULT_PROMPTS` are the fallbacks. `LangfusePromptProvider` uses label `production` with a 60 s cache, and `StaticPromptProvider` is used when Langfuse is off. `seed_prompts.py` creates any missing prompts.
 
@@ -273,7 +280,7 @@ flowchart LR
 - `agent_client.AgentClient` (a2a-sdk client, `Authorization: Bearer <key>`):
   - `stream()` yields `status` / `answer` events from streamed events, and also accepts a single final `Task`.
   - `ask()` returns only the answer.
-  - Errors map to `AgentUnavailableError` (502) and `AgentTimeoutError` (504).
+  - Errors map to `AgentUnavailableError` (502) and `AgentTimeoutError` (504). A `REJECTED` task, streamed or final, raises `AgentRejectedError`, which becomes 422 with `code: "policy_blocked"`.
 - `main.create_app(agent=None)` lets tests inject a fake `AgentClient`.
 
 ### 7.8 MCP servers
@@ -304,20 +311,49 @@ flowchart LR
 - Logging: `callbacks: ["langfuse_otel"]`, with `drop_params: true`.
 - The keys and the database URL come from `general_settings`.
 
+**Guardrails** (`guardrails:`). LiteLLM's built-in `litellm_content_filter` matches regex patterns and keyword categories in-process, with no extra service. Every guardrail is `default_on`, because per-key guardrails need an Enterprise licence.
+
+```mermaid
+flowchart LR
+    R["request"] --> P1{"pre_call: input-pii-secrets, input-prompt-injection"}
+    P1 -- "card / IBAN / API key / jailbreak" --> X["400 Content blocked"]
+    P1 -- "email, phone masked" --> U["upstream model"]
+    U --> P2{"post_call: output-safety"}
+    P2 -- "harmful / secret" --> X
+    P2 --> OK["response"]
+    T["MCP tool result"] --> P3{"post_mcp_call: mcp-result-injection"}
+    P3 -- "injection / secret" --> TE["tool error"]
+    P3 --> TR["result to the agent"]
+```
+
+| Guardrail | Mode | Rules |
+|---|---|---|
+| `input-pii-secrets` | `pre_call` | BLOCK `credit_card`, `iban`, `eu_passport_generic`, OpenAI / Anthropic / Gemini / AWS / GitHub / Slack / generic API keys. MASK `email` and `us_phone`. |
+| `input-prompt-injection` | `pre_call` | BLOCK categories `prompt_injection_jailbreak`, `_system_prompt`, `_data_exfiltration`, `_malicious_code` |
+| `mcp-result-injection` | `post_mcp_call` | BLOCK `prompt_injection_jailbreak` / `_system_prompt` and API-key patterns in tool results (web, KB, memory). Not `_data_exfiltration`: ordinary web pages match it. |
+| `output-safety` | `post_call` | BLOCK `harmful_violence`, `harmful_self_harm`, `harmful_illegal_weapons` (high-severity phrases only) and API-key patterns |
+
+- `pre_call` checks every message the model is sent, including system prompts, KB chunks and history, not only the user's text. So the FAQ's `it@nimbus-robotics.example` reaches the model masked.
+- Patterns left out on purpose: `passport_us` and `passport_india` (they match any 9-digit or letter+7-digit run), `us_ssn`, and `aws_secret_key` (any 40-character base64 run, such as git SHAs and URL paths: it blocked a web result about the AWS SLA). Output categories use `severity_threshold: high`, because medium keywords blocked normal answers ("cutting" in "cutting-edge" matched `harmful_self_harm`).
+- The filter runs inside the gateway, so there is no external guardrail service to fail open or closed.
+- **Key policies**: `infra/litellm/key_policies.json` defines one virtual key per service: allowed models, MCP servers and agents (names, resolved to gateway ids), `rpm_limit` / `tpm_limit`, and a budget. `infra/litellm/mint_keys.py` creates missing keys (it prints `ENV_VAR=sk-...` for `infra/litellm/.env`) and updates existing ones in place. It uses only the standard library and reads `LITELLM_MASTER_KEY` from the shell.
+
 ### 7.10 Demo frontend (`services/demo-frontend`)
 
 - `streamlit_app.py` uses `st.navigation` over `app_pages/`: chat, memory, tools, scenarios and system.
 - `backend_client.py` parses SSE and sends the identity headers.
 - `gateway.py` makes the MCP and agent-card calls through LiteLLM with `FRONTEND_LITELLM_API_KEY`.
-- `presets.py` holds every pre-canned input.
+- `presets.py` holds every pre-canned input, including the guardrail samples (`GUARDRAIL_PROMPTS`): a "Guardrails: blocked" group (card, IBAN, AWS key, API key, jailbreak, system prompt, data exfiltration, shell command), a "Guardrails: allowed" group (masked email and phone, look-alike questions that pass, a harmful ask, a poisoned web page), and a Guardrails scenario.
+- A response with `code: "policy_blocked"` (`BackendError.blocked`, or the SSE `error` event) is shown as a "Request declined" warning, not an error.
 - `ui.get_clients()` reads fakes from `st.session_state["clients"]` in tests.
 
 ## 8. Contracts
 
 **Backend HTTP**
 - Identity: headers `X-Tenant-Id` and `X-User-Id` on both chat endpoints, each `[A-Za-z0-9_.-]{1,64}`. An invalid value gives 400; a missing one falls back to `DEFAULT_TENANT_ID` / `DEFAULT_USER_ID`. An upstream auth proxy must set these headers and strip any copies sent by the client; the backend has no auth of its own.
-- `POST /chat` body `{"message": str (1-4000 chars), "conversation_id": str?}` returns `{"answer": str, "conversation_id": str}`. Errors: 400 invalid identity header, 422 invalid input, 502 agent unavailable or failed, 504 agent timeout.
-- `POST /chat/stream` takes the same body and sends SSE events: `status` (`{"text"}`, zero or more), `answer` (`{"text"}`), `done` (`{"conversation_id"}`), or `error` (`{"status", "detail"}`).
+- `POST /chat` body `{"message": str (1-4000 chars), "conversation_id": str?}` returns `{"answer": str, "conversation_id": str}`. Errors: 400 invalid identity header, 422 invalid input (FastAPI validation, `detail` is a list), 422 declined by a guardrail (`{"detail": "<generic refusal>", "code": "policy_blocked"}`), 502 agent unavailable or failed, 504 agent timeout.
+- `POST /chat/stream` takes the same body and sends SSE events: `status` (`{"text"}`, zero or more), `answer` (`{"text"}`), `done` (`{"conversation_id"}`), or `error` (`{"status", "detail"}`, plus `"code": "policy_blocked"` with status 422 for a guardrail block).
+- A2A: the agent ends a guardrail-blocked task in `TASK_STATE_REJECTED` with the generic refusal as the status message. The rule that matched is only in agent-service logs and Langfuse.
 - `GET /health` returns `{"status": "ok"}`.
 - `conversation_id` is the A2A `contextId`: the same id for the same user continues the same conversation memory.
 
@@ -482,6 +518,7 @@ Conventions to keep while rebuilding:
   - a fake `AgentClient` (backend)
   - fake memory clients and fake Langfuse clients
   - Streamlit `AppTest` with fake clients in `st.session_state["clients"]`
+  - guardrail blocks: an `openai.BadRequestError` carrying the gateway's `Content blocked:` text, a model that starts raising it mid-conversation (with `InMemorySaver`, to check the rollback), and FastMCP tools raising `ToolError`
 - `services/agent-service/tests/conftest.py` disables Langfuse for every test.
 - Lint and format: `uv run ruff check . && uv run ruff format .` (root `ruff.toml`: line length 100, rules E, F, I, UP, B).
 - End-to-end checks against the running stack are described in `docs/setup.md` (health, gateway models, MCP and agent, ingest, chat, traces, memory isolation).
@@ -502,12 +539,16 @@ Conventions to keep while rebuilding:
   - Rejected: the open-source `redis/agent-memory-server` (deprecated per its README; can't confirm that its LLM calls go through LiteLLM).
 - Identity is supplied by infrastructure (headers, then A2A metadata, then runtime context), never as a model argument.
 - LLM response caching (LiteLLM `cache_params`) is a separate future concern (roadmap M9).
+- Guardrails use LiteLLM's built-in content filter, not Presidio. It needs no extra containers and covers structured PII, secrets, prompt-injection keywords and harmful-output keywords. Names and addresses need NER, which is future work shared with M8 phase 2.
+- A blocked request gets a generic refusal, never the reason, so the rules can't be probed. Clients still see it is a block (A2A `REJECTED`, HTTP 422 `policy_blocked`), and operators see the rule in logs and Langfuse.
+- Guardrails are global (`default_on`), because per-key guardrails are an Enterprise feature. Per-key limits (models, MCP servers, agents, rpm/tpm, budget) are open source and set by `mint_keys.py`.
 - The demo frontend uses Streamlit (Python, no build step, native chat and status elements). It chats only through the backend. Memory admin and raw tool calls go to the MCP servers through the gateway with the frontend's own key, because the backend has no admin API and shouldn't grow one for a demo.
 
 ## Change log
 
 | Date | Change |
 |---|---|
+| 2026-12-12 | M11 guardrails and key policies. LiteLLM `guardrails:` (built-in content filter, `default_on`): input PII and secrets (block or mask), prompt injection, MCP tool results, model output. agent-service detects blocks (`guardrails.py`), rolls back the blocked turn and ends the task `REJECTED` with a generic refusal (reason only in logs and Langfuse WARNING); blocked web or KB results are withheld instead of failing the run. Backend maps `REJECTED` to 422 `policy_blocked` (also as an SSE error). demo-frontend shows blocks as warnings, with a Guardrails preset group and scenario. New `infra/litellm/key_policies.json` + `mint_keys.py` for per-service virtual keys. Guardrails verified against the live gateway (card number and jailbreak blocked, normal questions answered). |
 | 2026-12-12 | Spec restructured as a rebuild spec: purpose and scope, tech stack, repo layout, architecture, service internals (orchestrator, RAG graph, web agent, A2A executor, memory, tracing and prompts, backend, MCP servers, gateway, demo frontend), data, start order, rebuild guide, testing, each with Mermaid diagrams. New root `ROADMAP.md` (milestones M0–M10). No behaviour change. |
 | 2026-12-11 | New `demo-frontend` (Streamlit, :8501): Chat (stream or blocking, identities, conversations), Memory (memory-mcp admin), Tools (raw MCP), Scenarios (scripted isolation and memory demos), System (health, agent card), with pre-canned inputs on every page. New `FRONTEND_LITELLM_API_KEY` and `FRONTEND_PORT`. Image built and healthy; System page checked against the running stack. |
 | 2026-12-11 | Memory and multi-tenancy: conversation checkpoints in `agent-redis` (TTL, summarization of long threads); new `memory-mcp` (LangGraph store on pgvector `memorydb`) registered in LiteLLM; orchestrator recalls and saves per-user memories (`orchestrator-memory` prompt); backend reads `X-Tenant-Id` / `X-User-Id` and sends them as A2A metadata; `thread_id` is `<tenant>:<user>:<contextId>`. Not yet verified end to end through the LiteLLM A2A gateway (metadata forwarding). |
