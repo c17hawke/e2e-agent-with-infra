@@ -3,6 +3,9 @@
 - POST /chat         -> {answer, conversation_id}
 - POST /chat/stream  -> Server-Sent Events: status*, answer, done (or error)
 - GET  /health
+
+Both chat endpoints read the caller identity from the X-Tenant-Id / X-User-Id headers (set by an
+upstream auth proxy; defaults from DEFAULT_TENANT_ID / DEFAULT_USER_ID) and pass it to the agent.
 """
 
 from __future__ import annotations
@@ -12,12 +15,13 @@ import os
 import uuid
 from collections.abc import AsyncIterator
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 
 from backend.agent_client import AgentClient, AgentTimeoutError, AgentUnavailableError
 from backend.config import get_settings
+from backend.identity import Identity, make_identity_dependency
 from backend.schemas import ChatRequest, ChatResponse
 
 
@@ -34,6 +38,7 @@ def create_app(agent: AgentClient | None = None) -> FastAPI:
         api_key=settings.agent_service_api_key,
     )
     app = FastAPI(title="Chat backend")
+    get_identity = make_identity_dependency(settings)
 
     if settings.cors_origins:
         app.add_middleware(
@@ -48,10 +53,13 @@ def create_app(agent: AgentClient | None = None) -> FastAPI:
         return {"status": "ok"}
 
     @app.post("/chat", response_model=ChatResponse)
-    async def chat(req: ChatRequest) -> ChatResponse:
+    async def chat(
+        req: ChatRequest,
+        identity: Identity = Depends(get_identity),  # noqa: B008
+    ) -> ChatResponse:
         conversation_id = req.conversation_id or str(uuid.uuid4())
         try:
-            answer = await agent.ask(req.message, conversation_id)
+            answer = await agent.ask(req.message, conversation_id, identity)
         except AgentTimeoutError as e:
             raise HTTPException(status_code=504, detail=str(e)) from e
         except AgentUnavailableError as e:
@@ -59,12 +67,15 @@ def create_app(agent: AgentClient | None = None) -> FastAPI:
         return ChatResponse(answer=answer, conversation_id=conversation_id)
 
     @app.post("/chat/stream")
-    async def chat_stream(req: ChatRequest) -> StreamingResponse:
+    async def chat_stream(
+        req: ChatRequest,
+        identity: Identity = Depends(get_identity),  # noqa: B008
+    ) -> StreamingResponse:
         conversation_id = req.conversation_id or str(uuid.uuid4())
 
         async def events() -> AsyncIterator[str]:
             try:
-                async for event in agent.stream(req.message, conversation_id):
+                async for event in agent.stream(req.message, conversation_id, identity):
                     yield _sse(event.kind, {"text": event.text})
                 yield _sse("done", {"conversation_id": conversation_id})
             except AgentTimeoutError as e:

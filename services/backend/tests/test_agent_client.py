@@ -81,3 +81,12 @@ def test_single_failed_task_raises(monkeypatch):
     _task_client(monkeypatch, TaskState.TASK_STATE_FAILED, status_text="boom")
     with pytest.raises(AgentUnavailableError, match="boom"):
         asyncio.run(AgentClient("http://gw").ask("q", "ctx"))
+
+
+def test_build_message_carries_identity_in_metadata():
+    from backend.identity import Identity
+
+    msg = agent_client._build_message("hi", "ctx", Identity("acme", "u1"))
+    assert dict(msg.metadata) == {"tenant_id": "acme", "user_id": "u1"}
+    assert msg.context_id == "ctx"
+    assert not agent_client._build_message("hi", "ctx").HasField("metadata")

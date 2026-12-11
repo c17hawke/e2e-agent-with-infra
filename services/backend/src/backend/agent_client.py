@@ -29,7 +29,9 @@ from a2a.helpers import (
     get_stream_response_text,
     new_text_message,
 )
-from a2a.types import Role, SendMessageRequest, TaskState
+from a2a.types import Message, Role, SendMessageRequest, TaskState
+
+from backend.identity import Identity
 
 
 class AgentUnavailableError(RuntimeError):
@@ -46,6 +48,14 @@ class AgentEvent:
     text: str
 
 
+def _build_message(text: str, context_id: str, identity: Identity | None = None) -> Message:
+    """The user's A2A message; the identity (if any) travels in the message metadata."""
+    msg = new_text_message(text, role=Role.ROLE_USER, context_id=context_id)
+    if identity is not None:
+        msg.metadata.update({"tenant_id": identity.tenant_id, "user_id": identity.user_id})
+    return msg
+
+
 class AgentClient:
     """A2A client for the agent, called directly or through the LiteLLM A2A gateway.
 
@@ -58,7 +68,9 @@ class AgentClient:
         self._timeout = timeout
         self._headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
 
-    async def stream(self, message: str, context_id: str) -> AsyncIterator[AgentEvent]:
+    async def stream(
+        self, message: str, context_id: str, identity: Identity | None = None
+    ) -> AsyncIterator[AgentEvent]:
         """Send one message; yield progress ("status") events and then the "answer"."""
         try:
             async with httpx.AsyncClient(headers=self._headers, timeout=self._timeout) as http:
@@ -67,9 +79,7 @@ class AgentClient:
                     client_config=ClientConfig(httpx_client=http),
                     resolver_http_kwargs={"headers": self._headers} if self._headers else None,
                 )
-                request = SendMessageRequest(
-                    message=new_text_message(message, role=Role.ROLE_USER, context_id=context_id)
-                )
+                request = SendMessageRequest(message=_build_message(message, context_id, identity))
                 call = ClientCallContext(timeout=self._timeout)
                 answer = ""
                 async for chunk in client.send_message(request, context=call):
@@ -97,9 +107,9 @@ class AgentClient:
         except (A2AClientError, AgentCardResolutionError, httpx.HTTPError, OSError) as e:
             raise AgentUnavailableError(f"Agent service unavailable: {e}") from e
 
-    async def ask(self, message: str, context_id: str) -> str:
+    async def ask(self, message: str, context_id: str, identity: Identity | None = None) -> str:
         answer = ""
-        async for event in self.stream(message, context_id):
+        async for event in self.stream(message, context_id, identity):
             if event.kind == "answer":
                 answer = event.text
         return answer
@@ -118,11 +128,18 @@ def main() -> None:
         default=os.environ.get("AGENT_SERVICE_API_KEY") or None,
         help="LiteLLM key, when --url is the LiteLLM A2A gateway",
     )
+    parser.add_argument("--tenant", default=None, help="tenant id (metadata tenant_id)")
+    parser.add_argument("--user", default=None, help="user id (metadata user_id)")
     args = parser.parse_args()
+    identity = (
+        Identity(args.tenant or "dev", args.user or "anonymous")
+        if args.tenant or args.user
+        else None
+    )
 
     async def run() -> None:
         client = AgentClient(args.url, api_key=args.api_key)
-        async for event in client.stream(args.question, args.context):
+        async for event in client.stream(args.question, args.context, identity):
             print(
                 f"  [{event.kind}] {event.text}" if event.kind == "status" else f"\n{event.text}\n"
             )

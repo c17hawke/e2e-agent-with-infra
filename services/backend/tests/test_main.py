@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi.testclient import TestClient
 
 from backend.agent_client import AgentEvent, AgentTimeoutError, AgentUnavailableError
+from backend.identity import Identity
 from backend.main import create_app
 
 
@@ -12,17 +13,19 @@ class FakeAgent:
     def __init__(self, error: Exception | None = None):
         self.error = error
         self.calls: list[tuple[str, str]] = []
+        self.identities: list = []
 
-    async def stream(self, message, context_id):
+    async def stream(self, message, context_id, identity=None):
         self.calls.append((message, context_id))
+        self.identities.append(identity)
         if self.error:
             raise self.error
         yield AgentEvent("status", "Calling ask_knowledge_base")
         yield AgentEvent("answer", "The CTO is Lukas Brandt.")
 
-    async def ask(self, message, context_id):
+    async def ask(self, message, context_id, identity=None):
         answer = ""
-        async for e in self.stream(message, context_id):
+        async for e in self.stream(message, context_id, identity):
             if e.kind == "answer":
                 answer = e.text
         return answer
@@ -73,3 +76,42 @@ def test_stream_reports_errors_as_event():
 
 def test_health():
     assert TestClient(create_app(FakeAgent())).get("/health").json() == {"status": "ok"}
+
+
+def test_default_identity_without_headers():
+    agent = FakeAgent()
+    TestClient(create_app(agent)).post("/chat", json={"message": "x"})
+    assert agent.identities == [Identity("dev", "anonymous")]
+
+
+def test_identity_headers_are_passed_through():
+    agent = FakeAgent()
+    TestClient(create_app(agent)).post(
+        "/chat", json={"message": "x"}, headers={"X-Tenant-Id": "acme", "X-User-Id": "u.1"}
+    )
+    assert agent.identities == [Identity("acme", "u.1")]
+
+
+def test_blank_header_falls_back_to_default():
+    agent = FakeAgent()
+    TestClient(create_app(agent)).post(
+        "/chat", json={"message": "x"}, headers={"X-Tenant-Id": "  ", "X-User-Id": "bob"}
+    )
+    assert agent.identities == [Identity("dev", "bob")]
+
+
+def test_invalid_identity_header_is_400():
+    agent = FakeAgent()
+    client = TestClient(create_app(agent))
+    for headers in ({"X-Tenant-Id": "bad id!"}, {"X-User-Id": "a" * 65}):
+        r = client.post("/chat", json={"message": "x"}, headers=headers)
+        assert r.status_code == 400
+    assert agent.calls == []
+
+
+def test_stream_passes_identity():
+    agent = FakeAgent()
+    TestClient(create_app(agent)).post(
+        "/chat/stream", json={"message": "x"}, headers={"X-Tenant-Id": "acme", "X-User-Id": "u1"}
+    )
+    assert agent.identities == [Identity("acme", "u1")]

@@ -24,6 +24,8 @@ class Settings:
     agent_service_api_key: str | None
     cors_origins: list[str]
     request_timeout: float
+    default_tenant_id: str = "dev"
+    default_user_id: str = "anonymous"
 
 
 def get_settings() -> Settings:
@@ -34,4 +36,6 @@ def get_settings() -> Settings:
         agent_service_api_key=os.getenv("AGENT_SERVICE_API_KEY", "").strip() or None,
         cors_origins=[o.strip() for o in origins.split(",") if o.strip()],
         request_timeout=float(os.getenv("AGENT_TIMEOUT_SECONDS", "120")),
+        default_tenant_id=os.getenv("DEFAULT_TENANT_ID", "").strip() or "dev",
+        default_user_id=os.getenv("DEFAULT_USER_ID", "").strip() or "anonymous",
     )
