@@ -1,0 +1,136 @@
+# Our own services (one folder each). Included by the root docker-compose.yml, which also hands
+# this file the infra .env files for interpolation: LITELLM_MASTER_KEY / *_LITELLM_API_KEY from
+# infra/litellm/.env, LANGFUSE_INIT_PROJECT_* from infra/langfuse/.env, the rest (TAVILY_API_KEY,
+# CORS_ORIGINS, ...) from the root .env. Each service only receives the variables it needs.
+
+x-healthcheck-http: &http-health
+  interval: 10s
+  timeout: 5s
+  retries: 5
+  start_period: 20s
+
+# Each service calls the gateway with its own LiteLLM key (*_LITELLM_API_KEY in
+# infra/litellm/.env); unset, it falls back to the master key. See docs/setup.md for minting per-service virtual keys.
+
+services:
+  pgvector:
+    build: ./pgvector
+    container_name: e2e-pgvector
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: vectordb
+    ports:
+      - "5433:5432"  # host 5433: a native Postgres often already owns 5432
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d vectordb"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  knowledge-mcp:
+    build: ./knowledge-mcp
+    container_name: e2e-knowledge-mcp
+    environment: &knowledge-env
+      # Inside the compose network Postgres is `pgvector:5432` (not localhost:5433).
+      DATABASE_URL: postgresql+psycopg://postgres:postgres@pgvector:5432/vectordb
+      LITELLM_BASE_URL: http://litellm:4000  # embeddings come from the gateway
+      LITELLM_API_KEY: ${KNOWLEDGE_LITELLM_API_KEY:-${LITELLM_MASTER_KEY}}
+    depends_on:
+      pgvector:
+        condition: service_healthy
+      litellm:
+        condition: service_healthy
+    healthcheck:
+      <<: *http-health
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/health')"]
+    restart: unless-stopped
+
+  ingest:
+    # One-shot job: docker compose run --rm ingest   (recreates the knowledge-base collection)
+    build: ./knowledge-mcp
+    profiles: [tools]
+    environment: *knowledge-env
+    command: ["ingest"]
+    depends_on:
+      pgvector:
+        condition: service_healthy
+      litellm:
+        condition: service_healthy
+
+  web-search-mcp:
+    build: ./web-search-mcp
+    container_name: e2e-web-search-mcp
+    environment:
+      TAVILY_API_KEY: ${TAVILY_API_KEY:?set TAVILY_API_KEY in .env}
+    healthcheck:
+      <<: *http-health
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/health')"]
+    restart: unless-stopped
+
+  agent-service:
+    build: ./agent-service
+    container_name: e2e-agent-service
+    environment: &agent-env
+      LITELLM_BASE_URL: http://litellm:4000
+      LITELLM_API_KEY: ${AGENT_LITELLM_API_KEY:-${LITELLM_MASTER_KEY}}
+      # Models are gateway aliases (infra/litellm/config.yaml); MCP servers are reached through
+      # the gateway at {LITELLM_BASE_URL}/mcp/<server> (the defaults in agent_service.config).
+      ORCHESTRATOR_MODEL: orchestrator-llm
+      WORKER_MODEL: worker-llm
+      # Tracing + prompt management: the Project-One keys created by Langfuse headless init.
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_INIT_PROJECT_PUBLIC_KEY}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_INIT_PROJECT_SECRET_KEY}
+      LANGFUSE_BASE_URL: http://langfuse-web:3000
+      LANGFUSE_TRACING_ENVIRONMENT: ${LANGFUSE_TRACING_ENVIRONMENT:-development}
+      # Written into the agent card; LiteLLM forwards to it, so it must be the in-network address.
+      A2A_PUBLIC_URL: http://agent-service:9999
+    ports:
+      - "9999:9999"  # dev: agent card and A2A endpoint (direct, bypassing the gateway)
+    depends_on:
+      litellm:
+        condition: service_healthy
+      langfuse-web:
+        condition: service_healthy
+      knowledge-mcp:
+        condition: service_healthy
+      web-search-mcp:
+        condition: service_healthy
+    healthcheck:
+      <<: *http-health
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:9999/health')"]
+    restart: unless-stopped
+
+  seed-prompts:
+    # One-shot job: docker compose run --rm seed-prompts   (creates missing prompts in Langfuse)
+    build: ./agent-service
+    profiles: [tools]
+    environment: *agent-env
+    command: ["seed-prompts"]
+    depends_on:
+      langfuse-web:
+        condition: service_healthy
+
+  backend:
+    build: ./backend
+    container_name: e2e-backend
+    environment:
+      # The agent is called through the LiteLLM A2A gateway (auth, logging, spend per key).
+      AGENT_SERVICE_URL: http://litellm:4000/a2a/nimbus-assistant
+      AGENT_SERVICE_API_KEY: ${BACKEND_LITELLM_API_KEY:-${LITELLM_MASTER_KEY}}
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
+    ports:
+      - "${BACKEND_PORT:-8080}:8000"  # host 8080: 8000 is often taken
+    depends_on:
+      agent-service:
+        condition: service_healthy
+    healthcheck:
+      <<: *http-health
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/health')"]
+    restart: unless-stopped
+
+volumes:
+  pgdata:
