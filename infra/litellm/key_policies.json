@@ -1,0 +1,52 @@
+{
+  "_comment": "Per-service LiteLLM virtual keys, applied by mint_keys.py. models: gateway aliases ('no-default-models' = none). mcp_servers / agents: names from config.yaml ('no-mcp-servers' = none); the script resolves them to the gateway's ids. Limits: rpm / tpm per key, max_budget in USD per budget_duration. Guardrails are global (config.yaml, default_on): per-key guardrails need a LiteLLM Enterprise licence.",
+  "keys": [
+    {
+      "alias": "agent-service",
+      "env": "AGENT_LITELLM_API_KEY",
+      "models": ["orchestrator-llm", "worker-llm"],
+      "mcp_servers": ["knowledge_mcp", "web_search_mcp", "memory_mcp"],
+      "agents": [],
+      "rpm_limit": 120,
+      "tpm_limit": 500000,
+      "max_budget": 20,
+      "budget_duration": "30d"
+    },
+    {
+      "alias": "knowledge-mcp",
+      "env": "KNOWLEDGE_LITELLM_API_KEY",
+      "models": ["text-embedding-3-small"],
+      "mcp_servers": ["no-mcp-servers"],
+      "agents": [],
+      "rpm_limit": 300,
+      "max_budget": 5,
+      "budget_duration": "30d"
+    },
+    {
+      "alias": "memory-mcp",
+      "env": "MEMORY_LITELLM_API_KEY",
+      "models": ["text-embedding-3-small"],
+      "mcp_servers": ["no-mcp-servers"],
+      "agents": [],
+      "rpm_limit": 300,
+      "max_budget": 5,
+      "budget_duration": "30d"
+    },
+    {
+      "alias": "backend",
+      "env": "BACKEND_LITELLM_API_KEY",
+      "models": ["no-default-models"],
+      "mcp_servers": ["no-mcp-servers"],
+      "agents": ["nimbus-assistant"],
+      "rpm_limit": 60
+    },
+    {
+      "alias": "demo-frontend",
+      "env": "FRONTEND_LITELLM_API_KEY",
+      "models": ["no-default-models"],
+      "mcp_servers": ["knowledge_mcp", "web_search_mcp", "memory_mcp"],
+      "agents": ["nimbus-assistant"],
+      "rpm_limit": 60
+    }
+  ]
+}
