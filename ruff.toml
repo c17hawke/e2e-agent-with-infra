@@ -1,4 +1,6 @@
 line-length = 100
+# Each service under services/ is its own package (src layout): treat them as first-party.
+src = ["services/*/src"]
 
 [lint]
 select = ["E", "F", "I", "UP", "B"]
