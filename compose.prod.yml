@@ -1,0 +1,70 @@
+# Production overlay. Use it on top of the root compose file:
+#
+#   docker compose -f docker-compose.yml -f compose.prod.yml up -d --build
+#
+# Compared with dev:
+# - The only published API port is the auth proxy, on BACKEND_PORT (default 8080). The backend,
+#   agent-service (9999, bypasses the gateway) and pgvector (5433) have no host ports.
+# - The backend accepts identity headers only from the auth proxy (TRUSTED_PROXY_SECRET).
+# - Every service must have its own LiteLLM virtual key (no fallback to the master key). Mint
+#   them with infra/litellm/mint_keys.py (docs/setup.md step 6).
+# - pgvector needs a non-default password (PGVECTOR_PASSWORD).
+# - demo-frontend is not started (profile "demo"). It has no login and its key can read every
+#   user's memories.
+# A missing required variable stops `docker compose` before anything starts. LiteLLM (:4000) and
+# Langfuse (:3000) keep their ports here; put them on a private network or behind your own
+# ingress as well. Needs Docker Compose >= 2.24 (!reset / !override).
+
+x-required:
+  backend-key: &backend-key ${BACKEND_LITELLM_API_KEY:?set BACKEND_LITELLM_API_KEY (mint_keys.py) in infra/litellm/.env}
+  agent-key: &agent-key ${AGENT_LITELLM_API_KEY:?set AGENT_LITELLM_API_KEY (mint_keys.py) in infra/litellm/.env}
+  knowledge-key: &knowledge-key ${KNOWLEDGE_LITELLM_API_KEY:?set KNOWLEDGE_LITELLM_API_KEY (mint_keys.py) in infra/litellm/.env}
+  memory-key: &memory-key ${MEMORY_LITELLM_API_KEY:?set MEMORY_LITELLM_API_KEY (mint_keys.py) in infra/litellm/.env}
+  proxy-secret: &proxy-secret ${TRUSTED_PROXY_SECRET:?set TRUSTED_PROXY_SECRET in .env}
+
+services:
+  pgvector:
+    ports: !reset []
+    environment:
+      POSTGRES_PASSWORD: ${PGVECTOR_PASSWORD:?set PGVECTOR_PASSWORD in .env (not "postgres")}
+
+  knowledge-mcp:
+    environment:
+      LITELLM_API_KEY: *knowledge-key
+
+  ingest:
+    environment:
+      LITELLM_API_KEY: *knowledge-key
+
+  memory-mcp:
+    environment:
+      LITELLM_API_KEY: *memory-key
+
+  agent-service:
+    ports: !reset []
+    environment:
+      LITELLM_API_KEY: *agent-key
+      LANGFUSE_TRACING_ENVIRONMENT: ${LANGFUSE_TRACING_ENVIRONMENT:-production}
+
+  seed-prompts:
+    environment:
+      LITELLM_API_KEY: *agent-key
+
+  backend:
+    ports: !reset []
+    environment:
+      AGENT_SERVICE_API_KEY: *backend-key
+      TRUSTED_PROXY_SECRET: *proxy-secret
+
+  auth-proxy:
+    # With neither AUTH_JWKS_URL nor AUTH_JWT_SECRET set, the proxy answers 503 (fail closed).
+    ports: !override
+      - "${BACKEND_PORT:-8080}:8000"
+    environment:
+      TRUSTED_PROXY_SECRET: *proxy-secret
+
+  demo-frontend:
+    profiles: [demo]
+    environment:
+      # No master-key fallback. If someone starts it, it needs its own scoped key.
+      FRONTEND_LITELLM_API_KEY: ${FRONTEND_LITELLM_API_KEY:-}
