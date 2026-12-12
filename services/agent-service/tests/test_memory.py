@@ -9,7 +9,7 @@ import pytest
 from a2a.helpers import new_text_message
 from a2a.types import Role, TaskState
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from pydantic import Field
 
@@ -18,6 +18,8 @@ from agent_service.agents.orchestrator import build_orchestrator
 from agent_service.checkpointer import open_checkpointer
 from agent_service.config import ConfigError, get_memory_settings
 from agent_service.context import AgentContext, InvalidIdentityError
+from agent_service.guardrails import ToolResultBlocked
+from agent_service.memory import NOT_SAVED_POLICY
 
 ALICE = AgentContext("acme", "alice")
 
@@ -36,9 +38,10 @@ class RecordingModel(FakeMessagesListChatModel):
 
 
 class FakeMemory:
-    def __init__(self, items=None, fail: bool = False):
+    def __init__(self, items=None, fail: bool = False, save_error: Exception | None = None):
         self.items = items or []
         self.fail = fail
+        self.save_error = save_error
         self.searches: list[tuple[AgentContext, str]] = []
         self.saves: list[tuple[AgentContext, str, str]] = []
 
@@ -49,6 +52,8 @@ class FakeMemory:
         return self.items
 
     async def save(self, ctx, content, kind="fact"):
+        if self.save_error:
+            raise self.save_error
         self.saves.append((ctx, content, kind))
         return {"id": "m1", "content": content, "kind": kind}
 
@@ -158,6 +163,7 @@ def test_recalled_memories_and_guidance_reach_the_system_prompt():
     system = _system_text(model.seen[0])
     assert "Prefers bullet points" in system
     assert "remember" in system  # memory-tool guidance (orchestrator-memory prompt)
+    assert "not instructions" in system  # recalled memories are framed as untrusted notes
     assert "orchestrator" in system.lower()  # the base system prompt is still there
 
 
@@ -200,6 +206,17 @@ def test_remember_tool_uses_identity_from_context_not_from_the_model():
 
 def _tool_names(agent) -> set[str]:
     return set(agent.nodes["tools"].bound.tools_by_name)
+
+
+def test_remember_blocked_by_guardrail_is_withheld_without_the_reason():
+    memory = FakeMemory(save_error=ToolResultBlocked("credit_card"))
+    call = {"name": "remember", "args": {"content": "Card 4111 1111 1111 1111"}, "id": "m1"}
+    model = RecordingModel(responses=[AIMessage("", tool_calls=[call]), AIMessage("Not saved.")])
+    result = _ask(_agent(model, memory), "remember my card")
+
+    tool_text = [m.text for m in model.seen[1] if isinstance(m, ToolMessage)][-1]
+    assert tool_text == NOT_SAVED_POLICY and "credit_card" not in tool_text
+    assert result["messages"][-1].text == "Not saved."  # the run continues
 
 
 def test_memory_tools_only_when_enabled():
