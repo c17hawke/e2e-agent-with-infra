@@ -132,6 +132,14 @@ def test_same_conversation_id_does_not_leak_between_users():
     assert humans[2] == ["What is my name?"]  # bob starts empty
 
 
+def test_run_identity_is_logged_with_its_source(caplog):
+    model = RecordingModel(responses=[AIMessage("ok")])
+    executor = OrchestratorExecutor(_agent(model), defaults=("dev", "anonymous"))
+    with caplog.at_level("INFO", logger="agent_service.a2a.executor"):
+        _execute(executor, "hi", "acme", "alice", context_id="c-log")
+    assert "run identity tenant=acme user=alice context=c-log metadata=yes" in caplog.text
+
+
 def test_invalid_identity_metadata_fails_the_task():
     executor = OrchestratorExecutor(object(), defaults=("dev", "anonymous"))
     events = _execute(executor, "hi", "acme", "bad user!")

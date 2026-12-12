@@ -97,6 +97,15 @@ class OrchestratorExecutor(AgentExecutor):
         except InvalidIdentityError as e:
             await status(TaskState.TASK_STATE_FAILED, f"Rejected: {e}.")
             return
+        # Ids only (no content). "metadata=no" means the caller (or the A2A gateway) sent no
+        # identity and the DEFAULT_* fallback is in use.
+        logger.info(
+            "run identity tenant=%s user=%s context=%s metadata=%s",
+            ctx.tenant_id,
+            ctx.user_id,
+            task.context_id,
+            "yes" if metadata.get("tenant_id") or metadata.get("user_id") else "no",
+        )
 
         await status(TaskState.TASK_STATE_WORKING, "Thinking...")
         thread = {"configurable": {"thread_id": ctx.thread_id(task.context_id)}}

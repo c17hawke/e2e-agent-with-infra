@@ -5,6 +5,7 @@ Run with ``uv run agent-service``. The agent card is at ``/.well-known/agent-car
 
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -98,6 +99,10 @@ def build_app(agent=None, public_url: str | None = None) -> Starlette:
 def main() -> None:
     import uvicorn
 
+    # Our own loggers (agent_service.*) at LOG_LEVEL (default INFO), e.g. the per-run identity
+    # line; libraries stay at WARNING.
+    logging.basicConfig(format="%(levelname)s %(name)s: %(message)s", level=logging.WARNING)
+    logging.getLogger("agent_service").setLevel(os.environ.get("LOG_LEVEL", "INFO").upper())
     uvicorn.run(
         build_app(),
         host=os.environ.get("A2A_HOST", "0.0.0.0"),
