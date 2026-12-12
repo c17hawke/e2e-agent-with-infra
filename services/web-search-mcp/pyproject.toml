@@ -19,6 +19,7 @@ build-backend = "uv_build"
 [dependency-groups]
 dev = [
     "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
     "ruff>=0.17.7",
 ]
 
@@ -27,3 +28,8 @@ module-name = "web_search_mcp"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.coverage.run]
+# Relative paths in coverage.xml, so the SonarQube scanner (a Linux container) can map them.
+source = ["src"]
+relative_files = true
