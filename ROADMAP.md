@@ -73,20 +73,22 @@ Goal: a Streamlit UI that demos and administers the stack without becoming the p
 
 ## Next
 
-### M6: Verification and security
+### M6: Verification and security *(partial)*
 Goal: close the open trust gaps before anything leaves localhost.
-- [ ] Verify end to end that the LiteLLM A2A gateway forwards message metadata (`tenant_id`, `user_id`)
-- [ ] Auth proxy in front of the backend that sets `X-Tenant-Id` / `X-User-Id` and strips client copies
-- [ ] Per-service LiteLLM virtual keys with MCP access lists (no master key in services) *(partial: `infra/litellm/mint_keys.py` and policies done in M11; keys still to be minted and set)*
-- [ ] Scoped `FRONTEND_LITELLM_API_KEY` (the three MCP servers and the agent only) *(partial: policy in `key_policies.json`)*
-- [ ] Production compose profile without the 9999 (agent-service) and 5433 (pgvector) dev ports
-- [ ] Non-default pgvector credentials outside dev
-- [ ] Memory poisoning and PII review of the `orchestrator-memory` guidance; document the delete and forget flows
+- [x] Verify end to end that the LiteLLM A2A gateway forwards message metadata (`tenant_id`, `user_id`). Verified with v1.113.2; agent-service logs `run identity ... metadata=yes`
+- [x] Auth proxy in front of the backend that sets `X-Tenant-Id` / `X-User-Id` and strips client copies (`services/auth-proxy`, JWT via JWKS or HS256, `mint-token`), and backend `TRUSTED_PROXY_SECRET` (`X-Proxy-Secret`, else 401)
+- [ ] Per-service LiteLLM virtual keys with MCP access lists (no master key in services) *(partial: `mint_keys.py` + policies (M11), `check_keys.py`, and `compose.prod.yml` requires the keys; still to be minted on the running stack and checked with `check_keys.py`)*
+- [ ] Scoped `FRONTEND_LITELLM_API_KEY` (the three MCP servers and the agent only) *(partial: policy in `key_policies.json`, check in `check_keys.py`; mint with the others)*
+- [x] Production overlay `compose.prod.yml` without the 9999 (agent-service), 5433 (pgvector) and 8080 (backend) ports; auth-proxy is the only public API port; demo-frontend in profile `demo`
+- [x] Non-default pgvector credentials outside dev (`PGVECTOR_USER` / `PGVECTOR_PASSWORD`, required by the overlay)
+- [x] Memory poisoning and PII review: stricter `orchestrator-memory`, recalled memories framed as notes, `mcp-args-secrets` (`pre_mcp_call`) guardrail; delete and forget flows documented (specs 7.5)
+- [ ] Auth for agent-service itself (today it relies on the internal network; the overlay unpublishes 9999)
 
 ### M7: Reliability and performance
 Goal: replica-safe agent and fewer, cheaper calls per question.
 - [ ] Move the A2A task store from `InMemoryTaskStore` to Redis or Postgres (`tasks/get` and resubscribe across replicas)
 - [ ] Reuse MCP sessions in `call_mcp_tool` instead of opening one per call
+- [ ] Purge a user's conversation checkpoints in `agent-redis` together with `forget_user` (today they only expire by TTL)
 - [ ] Cut the per-chunk grading cost (one batched or single-call grade instead of k calls)
 - [ ] HNSW index on the pgvector collection before the corpus passes a few thousand chunks
 - [ ] Load test through the backend (latency per hop, Groq rate limits)
@@ -124,7 +126,7 @@ Goal: every call that passes through the gateway is checked and limited centrall
 - [x] Indirect prompt injection: `mcp-result-injection` (`post_mcp_call`) on web, KB and memory results; agent-service withholds blocked results instead of failing the run
 - [x] Output checks (`output-safety`, `post_call`): harmful categories and leaked secrets
 - [x] Per-key policies: `infra/litellm/key_policies.json` + `mint_keys.py` (models, MCP servers, agents, rpm/tpm, budget)
-- [ ] Mint the keys on the running stack and verify the access lists (needs the master key; setup.md step 6)
+- [ ] Mint the keys on the running stack and verify the access lists with `check_keys.py` (needs the master key; setup.md step 6). Same task as the M6 keys item
 - [x] Failure behaviour: generic refusal without the reason (A2A `REJECTED`, backend 422 `policy_blocked`, frontend warning); the blocked turn is rolled back. Fail-open/closed does not apply: the filter runs inside the gateway
 - [x] Guardrail results in Langfuse: agent trace WARNING `guardrail_blocked: <rule>`
 - [ ] Check that LiteLLM's own spans show `guardrail_information` (masked entities) in Langfuse
@@ -132,6 +134,7 @@ Goal: every call that passes through the gateway is checked and limited centrall
 - [ ] Red-team question set in the M10 evals
 - [ ] Rebuild agent-service, backend and demo-frontend images and run the Guardrails scenario end to end
 - [x] Docs: specs, risk, setup (steps 6 and 7, troubleshooting), CLAUDE.md
+- [x] `mcp-args-secrets` (`pre_mcp_call`): cards, IBANs and API keys blocked in MCP tool arguments (added in M6; verified live on `save_memory`)
 
 ### M12: Local code quality (SonarQube)
 Goal: static analysis, security hotspots and test coverage for every Python service on a local SonarQube server. Local only: no CI and no PR decoration (Community Build analyses one branch).
