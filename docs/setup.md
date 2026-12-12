@@ -257,13 +257,22 @@ After editing the rules, run `docker compose restart litellm`.
    curl -s localhost:9000/api/system/status    # {"status":"UP",...}
    ```
    Elasticsearch runs without mmap (`SONAR_SEARCH_JAVAADDITIONALOPTS`), so Docker Desktop doesn't need the `vm.max_map_count` sysctl.
-3. Open http://localhost:9000 and log in as `admin` / `admin`; you must change the password. Under **My Account > Security**, generate a token of type **Global Analysis Token** and put it in `infra/sonarqube/.env` as `SONAR_TOKEN`.
-4. Scan (from the repo root, in Git Bash or another POSIX shell):
+3. Open http://localhost:9000 and log in as `admin` / `admin`; you must change the password. Under **My Account > Security**, generate a token of type **Global Analysis Token** and put it in `infra/sonarqube/.env` as `SONAR_TOKEN`. The token is shown only once. No restart is needed, because the scanner reads it on each run. Or create it with the API:
+   ```bash
+   curl -s -u 'admin:<your password>' -X POST localhost:9000/api/user_tokens/generate \
+     -d name=local-scan -d type=GLOBAL_ANALYSIS_TOKEN      # {"token":"sqa_...", ...}
+   ```
+4. Scan (from the repo root, in Git Bash or another POSIX shell). On Windows, open a **Git Bash** terminal (in VS Code: the terminal dropdown, then *Git Bash*). `bash` typed in PowerShell may start WSL, which has no `uv`.
    ```bash
    bash scripts/sonar-scan.sh                     # every service with a sonar-project.properties
    bash scripts/sonar-scan.sh backend memory-mcp  # only these
    ```
-   For each service the script runs `uv run pytest --cov --cov-report=xml` (offline, as usual) and `uv run ruff check --output-format=json` (paths rewritten relative to the service). It then runs the `sonar-scanner` container (compose profile `scan`) in that service's folder, with the service's `.venv` hidden behind an empty volume. On a Windows bind mount the sensors' folder walk otherwise takes about 40 s each. All six services take about 2.5 min. Results: http://localhost:9000/projects.
+   For each service the script runs `uv run pytest --cov --cov-report=xml` (offline, as usual) and `uv run ruff check --output-format=json` (paths rewritten relative to the service). It then runs the `sonar-scanner` container (compose profile `scan`) in that service's folder, with the service's `.venv` hidden behind an empty volume. On a Windows bind mount the sensors' folder walk otherwise takes about 40 s each. All six services take about 2.5 min. Each service ends with `EXECUTION SUCCESS`, and the script prints `done: http://localhost:9000/projects`.
+5. Read the results at http://localhost:9000/projects. It lists one project per service (`nimbus / <service>`) with its quality gate, bugs, vulnerabilities, code smells, coverage and duplications. Inside a project:
+   - **Issues**: every finding. Ruff findings are external issues; filter by the rule repository *ruff*.
+   - **Security Hotspots**: code to review for security.
+   - **Measures > Coverage**: coverage per file. Open a file to see covered and uncovered lines.
+   - **Code**: the source with issues inline.
 
 Per-service config: `services/<name>/sonar-project.properties` (sources `src`, tests `tests`, Python 3.13, report paths) and `[tool.coverage.run] relative_files = true` in its `pyproject.toml`. The relative paths let the Linux scanner container match the coverage files. Report files (`coverage.xml`, `ruff-report.json`, `.scannerwork/`) are git-ignored. Stop it with `docker compose -f infra/sonarqube/compose.yml down`; add `-v` to delete its data, which also deletes the admin password and tokens.
 
