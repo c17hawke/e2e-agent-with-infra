@@ -132,3 +132,12 @@ Goal: every call that passes through the gateway is checked and limited centrall
 - [ ] Red-team question set in the M10 evals
 - [ ] Rebuild agent-service, backend and demo-frontend images and run the Guardrails scenario end to end
 - [x] Docs: specs, risk, setup (steps 6 and 7, troubleshooting), CLAUDE.md
+
+### M12: Local code quality (SonarQube)
+Goal: static analysis, security hotspots and test coverage for every Python service on a local SonarQube server. Local only: no CI and no PR decoration (Community Build analyses one branch).
+- [x] `infra/sonarqube/compose.yml`: its own compose project (not in the root compose), `sonarqube` Community Build pinned by `SONARQUBE_IMAGE_TAG` on :9000, a dedicated `sonar-postgres`, and a `sonar-scanner` CLI container (profile `scan`)
+- [x] One SonarQube project per service (`services/*/sonar-project.properties`, key `nimbus-<service>`)
+- [x] Coverage with `pytest-cov` (dev dependency, `relative_files = true` so the Linux scanner resolves the paths) and Ruff findings imported as external issues
+- [x] `scripts/sonar-scan.sh`: tests + coverage, Ruff JSON with relative paths, then the scanner, per service
+- [x] Docs: setup step 8 and troubleshooting, specs, HLD, CLAUDE.md
+- [ ] Triage the first report: fix or accept the issues and hotspots, then set a quality gate (for example no new bugs or vulnerabilities, coverage on new code)

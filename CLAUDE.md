@@ -44,6 +44,10 @@ uv run ruff check . && uv run ruff format .   # shared config: ruff.toml at the 
 uv run chat ["question"]                # agent-service: orchestrator REPL (needs LiteLLM reachable)
 uv run backend-client "question"        # backend: ask the agent service over A2A
 uv run demo-frontend                    # demo-frontend: Streamlit UI on :8501 (also in compose)
+
+# local code quality (optional; own compose project, not in the root compose)
+docker compose -f infra/sonarqube/compose.yml up -d --wait   # SonarQube :9000 + its Postgres
+bash scripts/sonar-scan.sh [service ...]                     # pytest --cov + ruff JSON + scanner
 ```
 
 ## Architecture
@@ -53,6 +57,7 @@ uv run demo-frontend                    # demo-frontend: Streamlit UI on :8501 (
 | `infra/platform` | `platform-postgres` (databases `langfuse`, `litellm`; created by `initdb/`) and `redis` (Langfuse queues, LiteLLM router state). |
 | `infra/langfuse` | `langfuse-web` (:3000, headless init of org/project/keys/user from `LANGFUSE_INIT_*`), `langfuse-worker`, `clickhouse`, `seaweedfs` (S3 on :8333) + one-shot `seaweedfs-init` (bucket). |
 | `infra/litellm` | `litellm` (:4000) and `config.yaml`: `model_list` aliases, `router_settings` (retries, fallbacks, Redis), `callbacks: ["langfuse_otel"]`, `mcp_servers`, `agents`. |
+| `infra/sonarqube` | Optional, local only (no CI). Its own compose project (`-f infra/sonarqube/compose.yml`, reads only `infra/sonarqube/.env`): `sonarqube` Community Build (:9000, pinned `SONARQUBE_IMAGE_TAG`), `sonar-postgres`, `sonar-scanner` (profile `scan`). One project per service from `services/*/sonar-project.properties` (`nimbus-<service>`); `scripts/sonar-scan.sh` runs tests with coverage and Ruff (JSON, paths made relative) and then the scanner. |
 | `services/pgvector` | `pgvector/pgvector:pg17` image plus init scripts that create the `vector` extension and the `memorydb` database. Host port 5433. |
 | `services/knowledge-mcp` | FastMCP server (`/mcp`, `/health`) with the tool `search_knowledge_base(query, k)`. Owns `data/*.md`, embeddings and pgvector access. `ingest.py` splits markdown (headers, then 800/100) and loads it with deterministic ids. `uv run ingest` / `docker compose run --rm ingest`. |
 | `services/memory-mcp` | FastMCP server (`/mcp`, `/health`) with the tools `save_memory`, `search_memories`, `list_memories`, `delete_memory`, `forget_user`; `tenant_id` and `user_id` are the first arguments, namespace `("tenant", t, "user", u, "memories")`. LangGraph `AsyncPostgresStore` with a pgvector index in database `memorydb` (embeddings via LiteLLM). Optional `MEMORY_TTL_DAYS`. `uv run memory-mcp`. |
@@ -73,4 +78,5 @@ uv run demo-frontend                    # demo-frontend: Streamlit UI on :8501 (
 - Each service loads the repo-root `.env` for local runs (never overriding real environment variables). In compose, each service receives only the variables it needs (see `docker-compose.yml` for which `.env` files each include reads).
 - The knowledge-base content in `services/knowledge-mcp/data/` is fictional. After you change it, re-run ingest.
 - Ruff settings: `ruff.toml` at the repo root (line length 100, rules E, F, I, UP, B; `src = ["services/*/src"]` so each service's package sorts as first-party).
-- Platform images are pinned (`LANGFUSE_IMAGE_TAG`, `LITELLM_IMAGE_TAG`, `SEAWEEDFS_IMAGE_TAG`, ClickHouse in its compose file). LiteLLM's config schema for `mcp_servers` / `agents` changes between versions: re-check `config.yaml` when bumping it.
+- Platform images are pinned (`LANGFUSE_IMAGE_TAG`, `LITELLM_IMAGE_TAG`, `SEAWEEDFS_IMAGE_TAG`, `SONARQUBE_IMAGE_TAG`, `SONAR_SCANNER_IMAGE_TAG`, ClickHouse in its compose file).
+- A new Python service needs a `sonar-project.properties` (copy one from another service), `uv add --dev pytest-cov` and `[tool.coverage.run] source = ["src"]`, `relative_files = true` in its `pyproject.toml`, so the SonarQube scan picks it up with working coverage. LiteLLM's config schema for `mcp_servers` / `agents` changes between versions: re-check `config.yaml` when bumping it.
