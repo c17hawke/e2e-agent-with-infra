@@ -106,6 +106,25 @@ guardrails:
         - {category: prompt_injection_data_exfiltration, action: BLOCK}
         - {category: prompt_injection_malicious_code, action: BLOCK}
 
+  # MCP tool arguments, before the call reaches the server. pre_call guardrails do not run on MCP
+  # calls (the gateway turns them into pre_mcp_call), so without this a card number or key could
+  # be written into memory-mcp: by the agent's `remember`, or directly by any key with MCP access
+  # (demo-frontend's Memory and Tools pages). Only BLOCK patterns that cannot match the tenant_id
+  # / user_id arguments ([A-Za-z0-9_.-]): no phone or passport patterns, which match digit runs.
+  - guardrail_name: mcp-args-secrets
+    litellm_params:
+      guardrail: litellm_content_filter
+      mode: pre_mcp_call
+      default_on: true
+      patterns:
+        - {pattern_type: prebuilt, pattern_name: credit_card, action: BLOCK}
+        - {pattern_type: prebuilt, pattern_name: iban, action: BLOCK}
+        - {pattern_type: prebuilt, pattern_name: openai_api_key, action: BLOCK}
+        - {pattern_type: prebuilt, pattern_name: anthropic_api_key, action: BLOCK}
+        - {pattern_type: prebuilt, pattern_name: aws_access_key, action: BLOCK}
+        - {pattern_type: prebuilt, pattern_name: github_token, action: BLOCK}
+        - {pattern_type: prebuilt, pattern_name: generic_api_key, action: BLOCK}
+
   # Indirect injection: tool results (web pages, KB chunks, memories) before the model sees them.
   # No data_exfiltration here: ordinary web pages ("access your account credentials") match it.
   - guardrail_name: mcp-result-injection
