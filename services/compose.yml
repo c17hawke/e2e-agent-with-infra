@@ -17,15 +17,17 @@ services:
     build: ./pgvector
     container_name: e2e-pgvector
     environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      # Dev defaults; compose.prod.yml requires PGVECTOR_PASSWORD. Only applied when the data
+      # volume is first created: for an existing volume, see docs/setup.md (ALTER USER).
+      POSTGRES_USER: ${PGVECTOR_USER:-postgres}
+      POSTGRES_PASSWORD: ${PGVECTOR_PASSWORD:-postgres}
       POSTGRES_DB: vectordb
     ports:
       - "5433:5432"  # host 5433: a native Postgres often already owns 5432
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d vectordb"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d vectordb"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -36,7 +38,7 @@ services:
     container_name: e2e-knowledge-mcp
     environment: &knowledge-env
       # Inside the compose network Postgres is `pgvector:5432` (not localhost:5433).
-      DATABASE_URL: postgresql+psycopg://postgres:postgres@pgvector:5432/vectordb
+      DATABASE_URL: postgresql+psycopg://${PGVECTOR_USER:-postgres}:${PGVECTOR_PASSWORD:-postgres}@pgvector:5432/vectordb
       LITELLM_BASE_URL: http://litellm:4000  # embeddings come from the gateway
       LITELLM_API_KEY: ${KNOWLEDGE_LITELLM_API_KEY:-${LITELLM_MASTER_KEY}}
     depends_on:
@@ -66,7 +68,7 @@ services:
     build: ./memory-mcp
     container_name: e2e-memory-mcp
     environment:
-      MEMORY_DATABASE_URL: postgresql://postgres:postgres@pgvector:5432/memorydb
+      MEMORY_DATABASE_URL: postgresql://${PGVECTOR_USER:-postgres}:${PGVECTOR_PASSWORD:-postgres}@pgvector:5432/memorydb
       MEMORY_TTL_DAYS: ${MEMORY_TTL_DAYS:-0}
       LITELLM_BASE_URL: http://litellm:4000  # embeddings come from the gateway
       LITELLM_API_KEY: ${MEMORY_LITELLM_API_KEY:-${LITELLM_MASTER_KEY}}
@@ -182,10 +184,40 @@ services:
       # Identity when X-Tenant-Id / X-User-Id are missing ("anonymous" = no long-term memory).
       DEFAULT_TENANT_ID: ${DEFAULT_TENANT_ID:-dev}
       DEFAULT_USER_ID: ${DEFAULT_USER_ID:-anonymous}
+      # Set: identity headers count only with the auth proxy's X-Proxy-Secret (else 401).
+      # Unset (dev default): the headers are trusted as sent, e.g. by demo-frontend.
+      TRUSTED_PROXY_SECRET: ${TRUSTED_PROXY_SECRET:-}
     ports:
-      - "${BACKEND_PORT:-8080}:8000"  # host 8080: 8000 is often taken
+      - "${BACKEND_PORT:-8080}:8000"  # host 8080: 8000 is often taken; dev only (not in prod)
     depends_on:
       agent-service:
+        condition: service_healthy
+    healthcheck:
+      <<: *http-health
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/health')"]
+    restart: unless-stopped
+
+  auth-proxy:
+    # Public entry for the chat API: verifies the caller's JWT, sets X-Tenant-Id / X-User-Id from
+    # it (dropping client copies) plus X-Proxy-Secret, and relays to the backend. Dev: :8090;
+    # compose.prod.yml makes it the only published API port.
+    build: ./auth-proxy
+    container_name: e2e-auth-proxy
+    environment:
+      UPSTREAM_URL: http://backend:8000
+      TRUSTED_PROXY_SECRET: ${TRUSTED_PROXY_SECRET:-}
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-}
+      AUTH_JWKS_URL: ${AUTH_JWKS_URL:-}
+      AUTH_JWT_AUDIENCE: ${AUTH_JWT_AUDIENCE:-}
+      AUTH_JWT_ISSUER: ${AUTH_JWT_ISSUER:-}
+      AUTH_TENANT_CLAIM: ${AUTH_TENANT_CLAIM:-tenant_id}
+      AUTH_USER_CLAIM: ${AUTH_USER_CLAIM:-sub}
+      AUTH_DEFAULT_TENANT: ${AUTH_DEFAULT_TENANT:-}
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
+    ports:
+      - "${AUTH_PROXY_PORT:-8090}:8000"
+    depends_on:
+      backend:
         condition: service_healthy
     healthcheck:
       <<: *http-health
