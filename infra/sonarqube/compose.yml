@@ -1,0 +1,75 @@
+# SonarQube Community Build on http://localhost:9000: local static analysis + coverage for the
+# Python services (one SonarQube project per service, see services/*/sonar-project.properties).
+# Local only, no CI. Its own compose project, NOT included by the root docker-compose.yml, so
+# the app stack never needs this folder's .env:
+#
+#   docker compose -f infra/sonarqube/compose.yml up -d      # sonarqube + sonar-postgres
+#   bash scripts/sonar-scan.sh [service ...]                  # tests, ruff, then sonar-scanner
+#   docker compose -f infra/sonarqube/compose.yml down        # stop (keeps the volumes)
+#
+# Compose reads infra/sonarqube/.env (copy .env.example). SONAR_TOKEN is only needed by the
+# scanner: create it in the UI (My Account > Security, type "Global Analysis Token").
+
+name: sonarqube
+
+services:
+  sonar-postgres:
+    image: docker.io/postgres:17
+    environment:
+      POSTGRES_USER: sonar
+      POSTGRES_PASSWORD: ${SONAR_DB_PASSWORD:?set SONAR_DB_PASSWORD in infra/sonarqube/.env}
+      POSTGRES_DB: sonar
+    volumes:
+      - sonar-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sonar -d sonar"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  sonarqube:
+    image: docker.io/sonarqube:${SONARQUBE_IMAGE_TAG:-26.12.0.136340-community}
+    environment:
+      SONAR_JDBC_URL: jdbc:postgresql://sonar-postgres:5432/sonar
+      SONAR_JDBC_USERNAME: sonar
+      SONAR_JDBC_PASSWORD: ${SONAR_DB_PASSWORD}
+      # Embedded Elasticsearch without mmap: no vm.max_map_count sysctl needed on Docker
+      # Desktop / WSL2 (fine for a single-user local server).
+      SONAR_SEARCH_JAVAADDITIONALOPTS: -Dnode.store.allow_mmap=false
+    ports:
+      - "${SONARQUBE_PORT:-9000}:9000"
+    volumes:
+      - sonarqube-data:/opt/sonarqube/data
+      - sonarqube-extensions:/opt/sonarqube/extensions
+      - sonarqube-logs:/opt/sonarqube/logs
+    depends_on:
+      sonar-postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost:9000/api/system/status | grep -q '\"status\":\"UP\"'"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 90s
+    restart: unless-stopped
+
+  # One-shot scanner (profile "scan": `up` does not start it). scripts/sonar-scan.sh runs it
+  # once per service with the working directory set to that service.
+  sonar-scanner:
+    profiles: ["scan"]
+    image: docker.io/sonarsource/sonar-scanner-cli:${SONAR_SCANNER_IMAGE_TAG:-12.5}
+    environment:
+      SONAR_HOST_URL: http://sonarqube:9000
+      SONAR_TOKEN: ${SONAR_TOKEN:-}
+    volumes:
+      - ../..:/usr/src
+    depends_on:
+      sonarqube:
+        condition: service_healthy
+
+volumes:
+  sonar-pgdata:
+  sonarqube-data:
+  sonarqube-extensions:
+  sonarqube-logs:

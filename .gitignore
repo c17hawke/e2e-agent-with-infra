@@ -6,3 +6,9 @@ __pycache__/
 .ruff_cache/
 .langgraph_api/
 todo/
+
+# SonarQube local scan outputs (scripts/sonar-scan.sh)
+coverage.xml
+.coverage
+ruff-report.json
+.scannerwork/
