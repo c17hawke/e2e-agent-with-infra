@@ -26,6 +26,9 @@ class Settings:
     request_timeout: float
     default_tenant_id: str = "dev"
     default_user_id: str = "anonymous"
+    # Shared with the auth proxy. Set: identity headers count only with a matching
+    # X-Proxy-Secret, and requests without it get 401. Unset (dev): headers are trusted as is.
+    trusted_proxy_secret: str | None = None
 
 
 def get_settings() -> Settings:
@@ -38,4 +41,5 @@ def get_settings() -> Settings:
         request_timeout=float(os.getenv("AGENT_TIMEOUT_SECONDS", "120")),
         default_tenant_id=os.getenv("DEFAULT_TENANT_ID", "").strip() or "dev",
         default_user_id=os.getenv("DEFAULT_USER_ID", "").strip() or "anonymous",
+        trusted_proxy_secret=os.getenv("TRUSTED_PROXY_SECRET", "").strip() or None,
     )

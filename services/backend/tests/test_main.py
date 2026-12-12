@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 from fastapi.testclient import TestClient
 
 from backend.agent_client import (
@@ -135,3 +136,35 @@ def test_stream_passes_identity():
         "/chat/stream", json={"message": "x"}, headers={"X-Tenant-Id": "acme", "X-User-Id": "u1"}
     )
     assert agent.identities == [Identity("acme", "u1")]
+
+
+# --- Trusted proxy secret (TRUSTED_PROXY_SECRET) ---------------------------------------------
+
+
+def _secured(monkeypatch, agent):
+    monkeypatch.setenv("TRUSTED_PROXY_SECRET", "s3cret")
+    return TestClient(create_app(agent))
+
+
+def test_with_proxy_secret_identity_is_accepted(monkeypatch):
+    agent = FakeAgent()
+    headers = {"X-Proxy-Secret": "s3cret", "X-Tenant-Id": "acme", "X-User-Id": "alice"}
+    r = _secured(monkeypatch, agent).post("/chat", json={"message": "x"}, headers=headers)
+    assert r.status_code == 200
+    assert agent.identities == [Identity("acme", "alice")]
+
+
+@pytest.mark.parametrize("given", [None, "", "wrong"])
+def test_without_matching_proxy_secret_is_401(monkeypatch, given):
+    agent = FakeAgent()
+    headers = {"X-Tenant-Id": "acme", "X-User-Id": "alice"}
+    if given is not None:
+        headers["X-Proxy-Secret"] = given
+    client = _secured(monkeypatch, agent)
+    assert client.post("/chat", json={"message": "x"}, headers=headers).status_code == 401
+    assert client.post("/chat/stream", json={"message": "x"}, headers=headers).status_code == 401
+    assert agent.calls == []  # the agent is never reached
+
+
+def test_health_needs_no_proxy_secret(monkeypatch):
+    assert _secured(monkeypatch, FakeAgent()).get("/health").status_code == 200
