@@ -246,6 +246,27 @@ curl -s -X POST localhost:8080/chat -H 'content-type: application/json' \
 
 After editing the rules, run `docker compose restart litellm`.
 
+## 8. Code quality with SonarQube (optional, local only)
+
+`infra/sonarqube` runs a local **SonarQube Community Build** (http://localhost:9000) with its own Postgres. It analyses the six Python services, one SonarQube project per service (`nimbus-<service>`), with test coverage (pytest-cov) and the Ruff findings imported. It is a **separate compose project**: the root `docker-compose.yml` does not include it, so the app stack never needs its `.env`. There is no CI. Community Build analyses a single branch, so each scan replaces the previous one.
+
+1. Copy `infra/sonarqube/.env.example` to `infra/sonarqube/.env` and set `SONAR_DB_PASSWORD` (`openssl rand -hex 16`).
+2. Start it (about 2 GB of RAM; the first start takes 1–2 min):
+   ```bash
+   docker compose -f infra/sonarqube/compose.yml up -d --wait
+   curl -s localhost:9000/api/system/status    # {"status":"UP",...}
+   ```
+   Elasticsearch runs without mmap (`SONAR_SEARCH_JAVAADDITIONALOPTS`), so Docker Desktop doesn't need the `vm.max_map_count` sysctl.
+3. Open http://localhost:9000 and log in as `admin` / `admin`; you must change the password. Under **My Account > Security**, generate a token of type **Global Analysis Token** and put it in `infra/sonarqube/.env` as `SONAR_TOKEN`.
+4. Scan (from the repo root, in Git Bash or another POSIX shell):
+   ```bash
+   bash scripts/sonar-scan.sh                     # every service with a sonar-project.properties
+   bash scripts/sonar-scan.sh backend memory-mcp  # only these
+   ```
+   For each service the script runs `uv run pytest --cov --cov-report=xml` (offline, as usual) and `uv run ruff check --output-format=json` (paths rewritten relative to the service). It then runs the `sonar-scanner` container (compose profile `scan`) in that service's folder, with the service's `.venv` hidden behind an empty volume. On a Windows bind mount the sensors' folder walk otherwise takes about 40 s each. All six services take about 2.5 min. Results: http://localhost:9000/projects.
+
+Per-service config: `services/<name>/sonar-project.properties` (sources `src`, tests `tests`, Python 3.13, report paths) and `[tool.coverage.run] relative_files = true` in its `pyproject.toml`. The relative paths let the Linux scanner container match the coverage files. Report files (`coverage.xml`, `ruff-report.json`, `.scannerwork/`) are git-ignored. Stop it with `docker compose -f infra/sonarqube/compose.yml down`; add `-v` to delete its data, which also deletes the admin password and tokens.
+
 ## Changing models or providers
 
 Edit `infra/litellm/config.yaml` and restart the gateway (`docker compose restart litellm`). The services only know the aliases `orchestrator-llm`, `worker-llm` and `text-embedding-3-small`, so you never change code to switch provider. Changing the upstream **embedding** model changes the vector space, so re-run `ingest` afterwards.
@@ -271,6 +292,9 @@ Edit `infra/litellm/config.yaml` and restart the gateway (`docker compose restar
 | `port is already allocated` | Another program uses a host port. Set `BACKEND_PORT`, `LANGFUSE_PORT`, `LITELLM_PORT` or `SEAWEEDFS_S3_PORT`. |
 | `AGENT_REDIS_PASSWORD` is required | Set it in the root `.env` (`openssl rand -hex 32`). |
 | memory-mcp fails locally on Windows with an event-loop error | It switches to a selector event loop in `main()`; run it with `uv run memory-mcp`, not through another launcher. |
+| `sonar-scan.sh`: `Not authorized` / 401 from the scanner | `SONAR_TOKEN` in `infra/sonarqube/.env` is missing, revoked or not a Global Analysis Token (setup step 8). |
+| SonarQube shows 0% coverage | `coverage.xml` was written with absolute paths: check `relative_files = true` under `[tool.coverage.run]` in that service's `pyproject.toml`. |
+| `sonarqube` exits soon after start | Usually too little memory for Docker; check `docker compose -f infra/sonarqube/compose.yml logs sonarqube`. |
 | `Connection refused` on port 5433 | Docker isn't running, or pgvector isn't started. |
 
 ## Reset everything

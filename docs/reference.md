@@ -70,3 +70,11 @@ Notes: the Langfuse SDK details (v5: `propagate_attributes`, `start_as_current_o
 ## Streamlit (demo frontend)
 
 - Streamlit's agent reference docs, bundled in the `streamlit` 1.68 package (`streamlit/.agents/skills/developing-with-streamlit/references/`: `chat-ui.md`, `multipage-apps.md`, `testing.md`). They cover chat elements with `st.status` step timelines, `st.navigation` with `app_pages/`, and `AppTest` for offline UI tests. Online versions: [Streamlit API reference](https://docs.streamlit.io/develop/api-reference) and [App testing](https://docs.streamlit.io/develop/concepts/app-testing).
+
+## SonarQube (local code quality)
+
+- [Importing external issues: external analyzer reports](https://docs.sonarsource.com/sonarqube-server/10.8/analyzing-source-code/importing-external-issues/external-analyzer-reports): `sonar.python.ruff.reportPaths` imports Ruff reports. Seen in search results only.
+- [to-be-continuous python template, Ruff JSON for SonarQube](https://gitlab.com/to-be-continuous/python/commit/81e711d2cd6e23014c0eaef2ec098fe69b711885): `ruff check --exit-zero --output-format json` feeds `sonar.python.ruff.reportPaths`. Seen in search results only.
+- [Docker Hub `sonarqube` tags](https://hub.docker.com/_/sonarqube) and [`sonarsource/sonar-scanner-cli` tags](https://hub.docker.com/r/sonarsource/sonar-scanner-cli): the pinned `26.12.0.136340-community` and `12.5` (read through the Docker Hub tags API).
+
+Notes: the image has `curl` but not `wget` (healthcheck). Elasticsearch runs with `-Dnode.store.allow_mmap=false` instead of the `vm.max_map_count` sysctl. Coverage with relative paths and Ruff with paths rewritten to relative were checked against a throwaway SonarQube on Docker Desktop.

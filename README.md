@@ -14,6 +14,7 @@ A multi-service agent system built with **LangGraph 1.x**, **LangChain 1.x**, **
 | [`infra/litellm`](infra/litellm) | LiteLLM gateway: all chat and embedding models (Groq, OpenAI), the MCP servers and the A2A agent, with keys, retries, spend and guardrails (PII, secrets, prompt injection, output checks). Per-service keys: `mint_keys.py`. |
 | [`infra/langfuse`](infra/langfuse) | Langfuse v4 (org *Demo-org*, project *Project-One*): tracing and prompt management, on ClickHouse and SeaweedFS (S3). |
 | [`infra/platform`](infra/platform) | Postgres (Langfuse + LiteLLM databases) and Redis. |
+| [`infra/sonarqube`](infra/sonarqube) | Optional local SonarQube (Community Build, :9000) for code quality and coverage of the Python services; its own compose project, run with [`scripts/sonar-scan.sh`](scripts/sonar-scan.sh) (see [setup step 8](docs/setup.md#8-code-quality-with-sonarqube-optional-local-only)). |
 
 ```mermaid
 flowchart LR
@@ -72,5 +73,7 @@ uv sync
 uv run pytest                           # offline tests with fakes: no keys, database or network
 uv run ruff check . && uv run ruff format .
 ```
+
+Local static analysis and coverage for all services: SonarQube, see [docs/setup.md](docs/setup.md) step 8 (`bash scripts/sonar-scan.sh`).
 
 Rules for contributors and for Claude Code are in [CLAUDE.md](CLAUDE.md).

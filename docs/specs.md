@@ -50,6 +50,10 @@ infra/
   langfuse/                 langfuse-web, langfuse-worker, clickhouse, seaweedfs (+ init)
   litellm/                  litellm + config.yaml (models, router, MCP, agents, guardrails),
                             key_policies.json + mint_keys.py (per-service virtual keys)
+  sonarqube/                separate compose project (not included by the root): sonarqube,
+                            sonar-postgres, sonar-scanner (profile scan); local code quality
+scripts/
+  sonar-scan.sh             per service: pytest --cov, ruff JSON, then sonar-scanner
 services/
   compose.yml               our services, agent-redis, jobs (profile tools)
   pgvector/                 Dockerfile + initdb (vector ext, memorydb)
@@ -64,7 +68,7 @@ services/
                             backend_client, ui), tests/
 ```
 
-Every Python service has `pyproject.toml`, `uv.lock`, `Dockerfile`, `README.md`, `src/<package>/` and `tests/`.
+Every Python service has `pyproject.toml`, `uv.lock`, `Dockerfile`, `README.md`, `src/<package>/`, `tests/` and `sonar-project.properties` (SonarQube project `nimbus-<service>`).
 
 ## 4. Architecture
 
@@ -469,6 +473,7 @@ flowchart LR
 
   Everything else is internal.
 - Every service has a healthcheck and `restart: unless-stopped`.
+- SonarQube (`infra/sonarqube/compose.yml`, project name `sonarqube`) is a separate, optional, local-only compose project: `sonar-postgres` → `sonarqube` (:9000, Community Build pinned by `SONARQUBE_IMAGE_TAG`, Elasticsearch without mmap) → `sonar-scanner` (profile `scan`, repo mounted at `/usr/src`). It reads only `infra/sonarqube/.env` (`SONAR_DB_PASSWORD`, `SONAR_TOKEN`) and shares nothing with the app stack.
 
 ## 11. Rebuild guide
 
@@ -521,6 +526,8 @@ Conventions to keep while rebuilding:
   - guardrail blocks: an `openai.BadRequestError` carrying the gateway's `Content blocked:` text, a model that starts raising it mid-conversation (with `InMemorySaver`, to check the rollback), and FastMCP tools raising `ToolError`
 - `services/agent-service/tests/conftest.py` disables Langfuse for every test.
 - Lint and format: `uv run ruff check . && uv run ruff format .` (root `ruff.toml`: line length 100, rules E, F, I, UP, B).
+- Coverage: `pytest-cov` (dev dependency) with `[tool.coverage.run] source = ["src"]`, `relative_files = true`; `uv run pytest --cov --cov-report=xml` writes `coverage.xml`.
+- Static analysis: local SonarQube (`bash scripts/sonar-scan.sh [service ...]`, setup step 8) imports `coverage.xml` and the Ruff JSON report (`sonar.python.ruff.reportPaths`, paths rewritten relative to the service). Community Build: one branch, no PR analysis, no CI.
 - End-to-end checks against the running stack are described in `docs/setup.md` (health, gateway models, MCP and agent, ingest, chat, traces, memory isolation).
 
 ## 13. Decisions
@@ -548,6 +555,7 @@ Conventions to keep while rebuilding:
 
 | Date | Change |
 |---|---|
+| 2026-12-12 | M12 local code quality: new `infra/sonarqube` (separate compose project: SonarQube Community Build 26.12 on :9000, `sonar-postgres`, `sonar-scanner` CLI 12.5 in profile `scan`), `scripts/sonar-scan.sh`, `sonar-project.properties` per Python service (`nimbus-<service>`), `pytest-cov` dev dependency with relative coverage paths, Ruff JSON imported as external issues. Local only, no CI. Verified on a throwaway instance: all 6 services scanned with coverage (49–87%), 0 bugs, 0 vulnerabilities. |
 | 2026-12-12 | M11 guardrails and key policies. LiteLLM `guardrails:` (built-in content filter, `default_on`): input PII and secrets (block or mask), prompt injection, MCP tool results, model output. agent-service detects blocks (`guardrails.py`), rolls back the blocked turn and ends the task `REJECTED` with a generic refusal (reason only in logs and Langfuse WARNING); blocked web or KB results are withheld instead of failing the run. Backend maps `REJECTED` to 422 `policy_blocked` (also as an SSE error). demo-frontend shows blocks as warnings, with a Guardrails preset group and scenario. New `infra/litellm/key_policies.json` + `mint_keys.py` for per-service virtual keys. Guardrails verified against the live gateway (card number and jailbreak blocked, normal questions answered). |
 | 2026-12-12 | Spec restructured as a rebuild spec: purpose and scope, tech stack, repo layout, architecture, service internals (orchestrator, RAG graph, web agent, A2A executor, memory, tracing and prompts, backend, MCP servers, gateway, demo frontend), data, start order, rebuild guide, testing, each with Mermaid diagrams. New root `ROADMAP.md` (milestones M0–M10). No behaviour change. |
 | 2026-12-11 | New `demo-frontend` (Streamlit, :8501): Chat (stream or blocking, identities, conversations), Memory (memory-mcp admin), Tools (raw MCP), Scenarios (scripted isolation and memory demos), System (health, agent card), with pre-canned inputs on every page. New `FRONTEND_LITELLM_API_KEY` and `FRONTEND_PORT`. Image built and healthy; System page checked against the running stack. |

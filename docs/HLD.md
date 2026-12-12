@@ -63,6 +63,7 @@ Short-term memory (conversation checkpoints) lives in `agent-redis`; long-term p
 | LiteLLM | `infra/litellm` | AI gateway: model aliases, retries and fallbacks, MCP gateway, A2A agent gateway, guardrails (`default_on` content filter on input, MCP results, output), virtual keys (`key_policies.json` + `mint_keys.py`), spend, Langfuse logging |
 | Langfuse | `infra/langfuse` | Tracing and prompt management: web, worker, ClickHouse, SeaweedFS (S3), headless init |
 | platform | `infra/platform` | `platform-postgres` (databases `langfuse`, `litellm`) and Redis |
+| SonarQube (dev tool) | `infra/sonarqube`, `scripts/sonar-scan.sh` | Local code quality, not in the request path: Community Build (:9000) with its own Postgres and a scanner container; one project per Python service, with pytest-cov coverage and Ruff issues |
 
 ## Request flow
 
@@ -99,6 +100,7 @@ sequenceDiagram
 - Variables: the root `.env` holds provider keys and app settings; each `infra/` folder owns its secrets in its own `.env` (template `.env.example` beside it). Each include reads only the `.env` files it needs, for interpolation, and each container gets only its own variables. Provider keys (Groq, OpenAI) live only in LiteLLM.
 - Published ports: demo-frontend 8501 (`FRONTEND_PORT`), backend 8080, Langfuse 3000, LiteLLM 4000, SeaweedFS S3 8333 (browser media uploads), agent-service 9999 (dev), pgvector 5433 (dev). MCP servers, ClickHouse, both Redis instances and platform-postgres are internal.
 - Image pins: Langfuse `4`, LiteLLM `v1.113.2`, SeaweedFS `4.57`, ClickHouse `26.3.62.3`, agent Redis `8.2` (`AGENT_REDIS_IMAGE_TAG`). `agent-redis` needs `AGENT_REDIS_PASSWORD`, uses AOF `everysec` and `noeviction`, and keeps data in the `agent-redis-data` volume.
+- SonarQube is a separate compose project (`docker compose -f infra/sonarqube/compose.yml`, only `infra/sonarqube/.env`), never started by the root compose. It is local only: Community Build has no CI, branch or PR analysis.
 - Memory settings (root `.env`): `CHECKPOINT_TTL_MINUTES` (default 7 days idle), `MEMORY_ENABLED`, `MEMORY_TTL_DAYS`, `DEFAULT_TENANT_ID`, `DEFAULT_USER_ID`.
 
 ## Decisions and limits
