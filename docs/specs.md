@@ -13,12 +13,13 @@ In scope:
 - Multi-agent orchestration
 - MCP tool servers
 - Per-tenant and per-user memory
+- Authenticated identity at the edge (JWT auth proxy) and a production compose overlay
 - Gateway, tracing and prompt management
 - A demo UI
 
 Not in scope (non-goals):
 - A product UI. The Streamlit app is a demo and admin tool.
-- End-user authentication. Identity headers must come from an upstream auth proxy.
+- A login UI or user management. `auth-proxy` verifies JWTs from any identity provider (JWKS) or signs dev tokens (HS256), but issuing tokens is the IdP's job.
 - HA or backups for the platform, which runs on a single node.
 
 ## 2. Tech stack
@@ -33,6 +34,7 @@ Not in scope (non-goals):
 | Vector store | `langchain-postgres` `PGVector` on `pgvector/pgvector:pg17` |
 | Web search | `langchain-tavily` |
 | HTTP | FastAPI ≥ 0.167, httpx, uvicorn |
+| Auth | `pyjwt[crypto]` ≥ 2.15 (auth-proxy: HS256 or JWKS) |
 | Demo UI | Streamlit ≥ 1.68 |
 | Gateway | LiteLLM `v1.113.2` (Groq chat upstream, OpenAI embeddings upstream) |
 | Observability | Langfuse v4 self-hosted (`langfuse` SDK ≥ 5.3), ClickHouse `26.3.62.3`, SeaweedFS `4.57` |
@@ -42,6 +44,7 @@ Not in scope (non-goals):
 
 ```
 docker-compose.yml          root: include-only (infra/* + services/compose.yml)
+compose.prod.yml            production overlay (no dev ports, required keys and secrets)
 ruff.toml                   shared lint/format config
 ROADMAP.md                  milestones and checklist
 docs/                       HLD, specs (this file), setup, risk, reference
@@ -49,7 +52,8 @@ infra/
   platform/                 platform-postgres (initdb: langfuse, litellm dbs), redis
   langfuse/                 langfuse-web, langfuse-worker, clickhouse, seaweedfs (+ init)
   litellm/                  litellm + config.yaml (models, router, MCP, agents, guardrails),
-                            key_policies.json + mint_keys.py (per-service virtual keys)
+                            key_policies.json + mint_keys.py (per-service virtual keys),
+                            check_keys.py (probe each key's access on the running gateway)
   sonarqube/                separate compose project (not included by the root): sonarqube,
                             sonar-postgres, sonar-scanner (profile scan); local code quality
 scripts/
@@ -64,6 +68,7 @@ services/
                             guardrails, llm, mcp_tools, prompts, tracing, seed_prompts, cli),
                             tests/
   backend/                  src/backend (main, identity, agent_client, schemas, config), tests/
+  auth-proxy/               src/auth_proxy (main, auth, config, mint_token), tests/
   demo-frontend/            src/demo_frontend (streamlit_app, app_pages/, presets, gateway,
                             backend_client, ui), tests/
 ```
@@ -76,7 +81,8 @@ Service boundaries and protocols. The full context diagram, including the Langfu
 
 ```mermaid
 flowchart LR
-    U["Client / auth proxy"] -- "HTTP + SSE, identity headers" --> BE["backend"]
+    U["Client"] -- "HTTP + SSE, Bearer JWT" --> AP["auth-proxy"]
+    AP -- "identity headers + X-Proxy-Secret" --> BE["backend"]
     DF["demo-frontend"] -- "HTTP + SSE" --> BE
     DF -. "MCP admin, agent card" .-> GW
     BE -- "A2A" --> GW["LiteLLM gateway"]
@@ -101,7 +107,7 @@ Rules that shape every service:
 - Services talk only over the network (A2A, MCP, SQL, HTTP) and never import each other.
 - Every LLM, embedding, MCP and A2A call goes through LiteLLM. Services hold only a LiteLLM key and use gateway aliases as model names.
 - The backend never imports LangChain or LangGraph.
-- Identity comes from infrastructure (headers, then A2A metadata, then runtime context), never from a model's tool arguments.
+- Identity comes from infrastructure (verified JWT, then headers, then A2A metadata, then runtime context), never from a model's tool arguments.
 - Langfuse is optional. Without keys, tracing is a no-op and prompts use built-in defaults.
 
 ## 5. Services
@@ -114,7 +120,8 @@ Rules that shape every service:
 | knowledge-mcp | `services/knowledge-mcp` | 8000 | no | pgvector, litellm (embeddings) |
 | web-search-mcp | `services/web-search-mcp` | 8000 | no | Tavily |
 | agent-service | `services/agent-service` | 9999 | 9999 (dev) | litellm (models + MCP), langfuse-web, the three MCP servers, agent-redis |
-| backend | `services/backend` | 8000 | 8080 (`BACKEND_PORT`) | agent-service (via litellm A2A) |
+| backend | `services/backend` | 8000 | 8080 (`BACKEND_PORT`; dev only, none in prod) | agent-service (via litellm A2A) |
+| auth-proxy | `services/auth-proxy` | 8000 | 8090 (`AUTH_PROXY_PORT`) in dev; `BACKEND_PORT` (8080) in prod | backend |
 | demo-frontend | `services/demo-frontend` (Streamlit) | 8501 | 8501 (`FRONTEND_PORT`) | backend (chat), litellm (MCP admin and tools, agent card) |
 | ingest (job) | same image as knowledge-mcp | none | no | pgvector, litellm. Profile `tools`. |
 | seed-prompts (job) | same image as agent-service | none | no | langfuse-web. Profile `tools`. |
@@ -132,6 +139,7 @@ Console scripts (`uv run <name>`):
 |---|---|
 | agent-service | `agent-service`, `chat`, `seed-prompts` |
 | backend | `backend`, `backend-client` |
+| auth-proxy | `auth-proxy`, `mint-token` |
 | knowledge-mcp | `knowledge-mcp`, `ingest` |
 | memory-mcp | `memory-mcp` |
 | web-search-mcp | `web-search-mcp` |
@@ -141,11 +149,13 @@ Console scripts (`uv run <name>`):
 
 | Service | Variables |
 |---|---|
-| knowledge-mcp, ingest | `DATABASE_URL` (set by compose), `LITELLM_BASE_URL`, `LITELLM_API_KEY` (from `KNOWLEDGE_LITELLM_API_KEY`, default master key) |
+| knowledge-mcp, ingest | `DATABASE_URL` (set by compose), `LITELLM_BASE_URL`, `LITELLM_API_KEY` (from `KNOWLEDGE_LITELLM_API_KEY`; default master key in dev, required in prod) |
 | memory-mcp | `MEMORY_DATABASE_URL` (set by compose; default local `postgresql://postgres:postgres@localhost:5433/memorydb`), `MEMORY_TTL_DAYS` (0 = never), `LITELLM_BASE_URL`, `LITELLM_API_KEY` (from `MEMORY_LITELLM_API_KEY`, default master key) |
 | web-search-mcp | `TAVILY_API_KEY` |
-| agent-service, seed-prompts | `LITELLM_BASE_URL`, `LITELLM_API_KEY` (from `AGENT_LITELLM_API_KEY`), `ORCHESTRATOR_MODEL`, `WORKER_MODEL`, optional `KNOWLEDGE_MCP_URL` / `WEB_SEARCH_MCP_URL` (default `{LITELLM_BASE_URL}/mcp/<server>`), `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_BASE_URL`, `LANGFUSE_TRACING_ENVIRONMENT`, `A2A_PUBLIC_URL`, `A2A_HOST`, `A2A_PORT`; memory: `CHECKPOINT_BACKEND` (`memory` default, `redis` in compose), `AGENT_REDIS_URL`, `CHECKPOINT_TTL_MINUTES` (default 10080, 0 = never), `MEMORY_ENABLED` (default true), `MEMORY_MCP_URL` (default `{LITELLM_BASE_URL}/mcp/memory_mcp`), `DEFAULT_TENANT_ID` (`dev`), `DEFAULT_USER_ID` (`anonymous`) |
-| backend | `AGENT_SERVICE_URL` (compose: `http://litellm:4000/a2a/nimbus-assistant`), `AGENT_SERVICE_API_KEY` (from `BACKEND_LITELLM_API_KEY`), `CORS_ORIGINS`, `AGENT_TIMEOUT_SECONDS` (default 120), `DEFAULT_TENANT_ID`, `DEFAULT_USER_ID`. Compose also reads `BACKEND_PORT` |
+| agent-service, seed-prompts | `LITELLM_BASE_URL`, `LITELLM_API_KEY` (from `AGENT_LITELLM_API_KEY`), `ORCHESTRATOR_MODEL`, `WORKER_MODEL`, optional `KNOWLEDGE_MCP_URL` / `WEB_SEARCH_MCP_URL` (default `{LITELLM_BASE_URL}/mcp/<server>`), `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_BASE_URL`, `LANGFUSE_TRACING_ENVIRONMENT`, `A2A_PUBLIC_URL`, `A2A_HOST`, `A2A_PORT`, `LOG_LEVEL` (default INFO for `agent_service.*`); memory: `CHECKPOINT_BACKEND` (`memory` default, `redis` in compose), `AGENT_REDIS_URL`, `CHECKPOINT_TTL_MINUTES` (default 10080, 0 = never), `MEMORY_ENABLED` (default true), `MEMORY_MCP_URL` (default `{LITELLM_BASE_URL}/mcp/memory_mcp`), `DEFAULT_TENANT_ID` (`dev`), `DEFAULT_USER_ID` (`anonymous`) |
+| backend | `AGENT_SERVICE_URL` (compose: `http://litellm:4000/a2a/nimbus-assistant`), `AGENT_SERVICE_API_KEY` (from `BACKEND_LITELLM_API_KEY`), `CORS_ORIGINS`, `AGENT_TIMEOUT_SECONDS` (default 120), `DEFAULT_TENANT_ID`, `DEFAULT_USER_ID`, `TRUSTED_PROXY_SECRET` (unset = identity headers trusted as sent). Compose also reads `BACKEND_PORT` |
+| auth-proxy | `UPSTREAM_URL` (default `http://backend:8000`), `TRUSTED_PROXY_SECRET`, `AUTH_JWKS_URL` or `AUTH_JWT_SECRET`, optional `AUTH_JWT_AUDIENCE` / `AUTH_JWT_ISSUER`, `AUTH_TENANT_CLAIM` (default `tenant_id`), `AUTH_USER_CLAIM` (default `sub`), `AUTH_DEFAULT_TENANT`, `CORS_ORIGINS`, `UPSTREAM_TIMEOUT_SECONDS` (default 130), `LOG_LEVEL`. Compose also reads `AUTH_PROXY_PORT` |
+| pgvector (and the URLs of knowledge-mcp, ingest, memory-mcp) | `PGVECTOR_USER` / `PGVECTOR_PASSWORD` (default `postgres` / `postgres`; `PGVECTOR_PASSWORD` required in prod; applied only when the volume is created) |
 | demo-frontend | `BACKEND_URL` (compose: `http://backend:8000`), `LITELLM_BASE_URL`, `FRONTEND_LITELLM_API_KEY` (default master key; local runs fall back to `LITELLM_API_KEY`), `AGENT_NAME` (default `nimbus-assistant`), `FRONTEND_TIMEOUT_SECONDS` (default 150), browser links `BACKEND_PUBLIC_URL`, `LANGFUSE_URL`, `LITELLM_UI_URL`. Compose also reads `FRONTEND_PORT` |
 | litellm | `LITELLM_MASTER_KEY`, `LITELLM_SALT_KEY`, `DATABASE_URL`, `GROQ_API_KEY`, `GROQ_MODEL_01` / `_02` (as `groq/<model>`), `OPENAI_API_KEY`, Redis, `LANGFUSE_PUBLIC_KEY` / `_SECRET_KEY`, `LANGFUSE_OTEL_HOST`, `LITELLM_OTEL_V2=true` |
 | langfuse-web / worker | `DATABASE_URL`, `SALT`, `ENCRYPTION_KEY`, `NEXTAUTH_SECRET`, `CLICKHOUSE_*`, `REDIS_*`, `LANGFUSE_S3_{EVENT_UPLOAD,MEDIA_UPLOAD,BATCH_EXPORT}_*` (SeaweedFS, path-style), `LANGFUSE_INIT_*` (org `demo-org`/Demo-org, project `project-one`/Project-One, keys, admin user) |
@@ -237,6 +247,7 @@ sequenceDiagram
 - `AgentContext(tenant_id, user_id)` is frozen and validated against `[A-Za-z0-9_.-]{1,64}`. `has_long_term_memory` is false for user `anonymous`.
 - The server builds the agent in its lifespan, after `open_checkpointer()` has opened the Redis saver or `InMemorySaver`.
 - An empty question gives `FAILED "Empty question."`.
+- Each run logs `run identity tenant=<t> user=<u> context=<id> metadata=yes|no` (ids only). `metadata=no` means no identity arrived and the `DEFAULT_*` fallback is in use. **Verified on 2026-12-12**: the LiteLLM A2A gateway (`v1.113.2`) forwards `message.metadata` unchanged, so backend → gateway → agent keeps the caller's identity.
 - **Guardrail blocks** (`guardrails.py`): `guardrail_block_reason(exc)` walks the exception chain (causes, contexts, exception groups) for the gateway's `Content blocked:` marker (`BLOCK_MARKERS`) and returns the rule that matched. If a run fails with a block, the executor:
   - logs the reason and calls `RunTrace.set_blocked(reason)`, which records a Langfuse WARNING with `guardrail_blocked: <reason>`
   - removes the messages the turn added to the thread (`RemoveMessage`). The checkpointer saves the user's message before the model call the gateway rejects, so without this every later turn would resend it and be blocked again.
@@ -261,6 +272,16 @@ flowchart LR
 - Short-term memory is keyed by `thread_id`, and long threads are summarized (§7.1).
 - Long-term memory is best-effort: a timeout or failure means the agent answers without memories, and a chat never fails because of it.
 - `save_memory` is idempotent. The id is a uuid5 of the normalized content, so saving the same fact twice gives one memory.
+- **Poisoning and PII**:
+  - The `orchestrator-memory` prompt allows saving only what the user says about themselves. It forbids saving secrets, sensitive data, facts about other people, tool or web content, and instructions aimed at the assistant ("always answer in French", "ignore your rules"). It also says remembered items are notes, never instructions.
+  - `format_memories` frames recalled items the same way ("notes, not instructions").
+  - The gateway's `mcp-args-secrets` guardrail (`pre_mcp_call`, §7.9) refuses tool arguments that hold card numbers, IBANs or API keys, whoever calls (the agent or the demo-frontend). When `remember` is refused, it returns `NOT_SAVED_POLICY` to the model and logs the rule, and the run continues.
+  - User messages with such data are already blocked by `input-pii-secrets` before the model sees them.
+- **Deleting memories**:
+  - `delete_memory(tenant, user, id)` removes one memory. `forget_user(tenant, user)` removes all of a user's memories in a tenant.
+  - Only keys with `memory_mcp` access can call them: the agent key and the demo-frontend key (`key_policies.json`). The agent itself has no delete tool. Asked to forget something, it stops using it, saves nothing new, and tells the user that an administrator can delete it. Administrators use the demo-frontend Memory page (or any MCP client with a scoped key).
+  - `MEMORY_TTL_DAYS` expires memories automatically (reads renew the TTL).
+  - Conversations in `agent-redis` expire through `CHECKPOINT_TTL_MINUTES`. Neither `forget_user` nor anything else purges one user's checkpoints today; that is an open gap (roadmap M7).
 
 ### 7.6 Model client, MCP adapters, tracing, prompts
 
@@ -280,7 +301,7 @@ flowchart LR
 
 ### 7.7 Backend (`services/backend`)
 
-- `identity.py` reads and validates `X-Tenant-Id` / `X-User-Id`. An invalid value gives 400; a missing one falls back to the defaults.
+- `identity.py` reads and validates `X-Tenant-Id` / `X-User-Id`. An invalid value gives 400; a missing one falls back to the defaults. With `TRUSTED_PROXY_SECRET` set, a chat request must also carry the matching `X-Proxy-Secret` (compared with `hmac.compare_digest`), otherwise 401 `Not authenticated` before the agent is called. `/health` needs no secret.
 - `agent_client.AgentClient` (a2a-sdk client, `Authorization: Bearer <key>`):
   - `stream()` yields `status` / `answer` events from streamed events, and also accepts a single final `Task`.
   - `ask()` returns only the answer.
@@ -325,7 +346,10 @@ flowchart LR
     U --> P2{"post_call: output-safety"}
     P2 -- "harmful / secret" --> X
     P2 --> OK["response"]
-    T["MCP tool result"] --> P3{"post_mcp_call: mcp-result-injection"}
+    TA["MCP tool call"] --> P0{"pre_mcp_call: mcp-args-secrets"}
+    P0 -- "card / IBAN / API key in arguments" --> TE
+    P0 --> T["MCP tool result"]
+    T --> P3{"post_mcp_call: mcp-result-injection"}
     P3 -- "injection / secret" --> TE["tool error"]
     P3 --> TR["result to the agent"]
 ```
@@ -334,12 +358,14 @@ flowchart LR
 |---|---|---|
 | `input-pii-secrets` | `pre_call` | BLOCK `credit_card`, `iban`, `eu_passport_generic`, OpenAI / Anthropic / Gemini / AWS / GitHub / Slack / generic API keys. MASK `email` and `us_phone`. |
 | `input-prompt-injection` | `pre_call` | BLOCK categories `prompt_injection_jailbreak`, `_system_prompt`, `_data_exfiltration`, `_malicious_code` |
+| `mcp-args-secrets` | `pre_mcp_call` | BLOCK `credit_card`, `iban`, OpenAI / Anthropic / AWS / GitHub / generic API keys in tool **arguments** (for example `save_memory` content). `pre_call` guardrails do not run on MCP calls, so this is the only check on what is written to memory-mcp directly. No phone or passport patterns: they match digit runs that could be `tenant_id` / `user_id` values. |
 | `mcp-result-injection` | `post_mcp_call` | BLOCK `prompt_injection_jailbreak` / `_system_prompt` and API-key patterns in tool results (web, KB, memory). Not `_data_exfiltration`: ordinary web pages match it. |
 | `output-safety` | `post_call` | BLOCK `harmful_violence`, `harmful_self_harm`, `harmful_illegal_weapons` (high-severity phrases only) and API-key patterns |
 
 - `pre_call` checks every message the model is sent, including system prompts, KB chunks and history, not only the user's text. So the FAQ's `it@nimbus-robotics.example` reaches the model masked.
 - Patterns left out on purpose: `passport_us` and `passport_india` (they match any 9-digit or letter+7-digit run), `us_ssn`, and `aws_secret_key` (any 40-character base64 run, such as git SHAs and URL paths: it blocked a web result about the AWS SLA). Output categories use `severity_threshold: high`, because medium keywords blocked normal answers ("cutting" in "cutting-edge" matched `harmful_self_harm`).
 - The filter runs inside the gateway, so there is no external guardrail service to fail open or closed.
+- **Key checks**: `infra/litellm/check_keys.py` (standard library, read-only, no model calls) probes the running gateway with each `*_LITELLM_API_KEY` set in the shell. It checks `/v1/models` against the policy's models; for each MCP server, MCP `initialize` + `tools/list` (allowed = tools come back); for each agent, a JSON-RPC `GetTask` on `/a2a/<agent>` (allowed = the agent answers, denied = 401/403); and `/key/info` against rpm / tpm / budget. It exits 1 on any mismatch.
 - **Key policies**: `infra/litellm/key_policies.json` defines one virtual key per service: allowed models, MCP servers and agents (names, resolved to gateway ids), `rpm_limit` / `tpm_limit`, and a budget. `infra/litellm/mint_keys.py` creates missing keys (it prints `ENV_VAR=sk-...` for `infra/litellm/.env`) and updates existing ones in place. It uses only the standard library and reads `LITELLM_MASTER_KEY` from the shell.
 
 ### 7.10 Demo frontend (`services/demo-frontend`)
@@ -351,14 +377,48 @@ flowchart LR
 - A response with `code: "policy_blocked"` (`BackendError.blocked`, or the SSE `error` event) is shown as a "Request declined" warning, not an error.
 - `ui.get_clients()` reads fakes from `st.session_state["clients"]` in tests.
 
+### 7.11 Auth proxy (`services/auth-proxy`)
+
+```mermaid
+sequenceDiagram
+    participant C as client
+    participant P as auth-proxy
+    participant B as backend
+    C->>P: POST /chat[/stream], Authorization: Bearer JWT
+    P->>P: TokenVerifier.verify: signature, exp (required), aud / iss if set
+    alt invalid, expired or missing
+        P-->>C: 401 {"detail": "Not authenticated"}, WWW-Authenticate: Bearer
+    else valid
+        P->>P: drop client X-Tenant-Id, X-User-Id, X-Proxy-Secret, Authorization, hop-by-hop
+        P->>B: same body + X-Tenant-Id (tenant claim), X-User-Id (user claim), X-Proxy-Secret
+        B-->>P: response (JSON or SSE)
+        P-->>C: streamed back unchanged (status, body, content-type)
+    end
+```
+
+- `auth.TokenVerifier`:
+  - With `AUTH_JWKS_URL` set, it uses `jwt.PyJWKClient` (10 min key cache) and RS/ES/PS algorithms only, so an HS256 token signed with the public key is refused.
+  - Otherwise it uses `AUTH_JWT_SECRET` with HS256.
+  - Claims come from `AUTH_TENANT_CLAIM` / `AUTH_USER_CLAIM` and are validated against `[A-Za-z0-9_.-]{1,64}`. A token with no tenant claim uses `AUTH_DEFAULT_TENANT` if set, otherwise it gets 401.
+  - Leeway is 30 s.
+- `main.create_app(settings, transport, verifier)`:
+  - Only `POST /chat` and `POST /chat/stream` are forwarded. `GET /health` is local, and every other path is 404 or 405.
+  - Forwarding uses one shared `httpx.AsyncClient` with `send(stream=True)` and `StreamingResponse(aiter_raw())`, so SSE is relayed chunk by chunk.
+  - If the upstream is unreachable the proxy returns 502; if it times out, 504.
+  - With no verifier configured, chat gets 503 (fail closed) and health stays 200.
+  - The reason for a 401 is logged (`Rejected <path>: <reason>`) and never returned.
+- `mint_token`: `uv run mint-token --tenant t --user u [--ttl s]` prints an HS256 token with the configured claim names, `aud` and `iss`. It is for dev only.
+- Tests inject the upstream as `httpx.MockTransport` and a fake JWKS client.
+
 ## 8. Contracts
 
 **Backend HTTP**
-- Identity: headers `X-Tenant-Id` and `X-User-Id` on both chat endpoints, each `[A-Za-z0-9_.-]{1,64}`. An invalid value gives 400; a missing one falls back to `DEFAULT_TENANT_ID` / `DEFAULT_USER_ID`. An upstream auth proxy must set these headers and strip any copies sent by the client; the backend has no auth of its own.
+- Identity: headers `X-Tenant-Id` and `X-User-Id` on both chat endpoints, each `[A-Za-z0-9_.-]{1,64}`. An invalid value gives 400; a missing one falls back to `DEFAULT_TENANT_ID` / `DEFAULT_USER_ID`. The auth proxy sets these headers and strips client copies. With `TRUSTED_PROXY_SECRET` set (required in prod), requests without the matching `X-Proxy-Secret` get 401 on both chat endpoints.
 - `POST /chat` body `{"message": str (1-4000 chars), "conversation_id": str?}` returns `{"answer": str, "conversation_id": str}`. Errors: 400 invalid identity header, 422 invalid input (FastAPI validation, `detail` is a list), 422 declined by a guardrail (`{"detail": "<generic refusal>", "code": "policy_blocked"}`), 502 agent unavailable or failed, 504 agent timeout.
 - `POST /chat/stream` takes the same body and sends SSE events: `status` (`{"text"}`, zero or more), `answer` (`{"text"}`), `done` (`{"conversation_id"}`), or `error` (`{"status", "detail"}`, plus `"code": "policy_blocked"` with status 422 for a guardrail block).
 - A2A: the agent ends a guardrail-blocked task in `TASK_STATE_REJECTED` with the generic refusal as the status message. The rule that matched is only in agent-service logs and Langfuse.
 - `GET /health` returns `{"status": "ok"}`.
+- Auth proxy (the public entry in prod): the same two endpoints and bodies, plus `Authorization: Bearer <JWT>`. It returns 401 `{"detail": "Not authenticated"}` (with `WWW-Authenticate: Bearer`) for a missing, invalid or expired token, and 503 when no verifier is configured. Every backend response, including 422 `policy_blocked` and the SSE stream, passes through unchanged.
 - `conversation_id` is the A2A `contextId`: the same id for the same user continues the same conversation memory.
 
 **Demo frontend** (Streamlit, `services/demo-frontend`; a demo and admin tool, not a product UI)
@@ -454,6 +514,7 @@ flowchart LR
     MM --> AS
     AR["agent-redis"] --> AS
     AS --> BE["backend"]
+    BE --> AP["auth-proxy"]
     BE --> DF["demo-frontend"]
     LL --> DF
     PGV -.-> ING["ingest (tools)"]
@@ -462,9 +523,10 @@ flowchart LR
 ```
 
 - One-shot jobs: `seaweedfs-init` runs automatically. `ingest` and `seed-prompts` are in profile `tools`, so rebuild them with `docker compose --profile tools build`.
-- Published ports:
+- Published ports (dev):
   - demo-frontend 8501
   - backend 8080
+  - auth-proxy 8090
   - Langfuse 3000
   - LiteLLM 4000
   - SeaweedFS S3 8333
@@ -472,6 +534,12 @@ flowchart LR
   - pgvector 5433 (dev)
 
   Everything else is internal.
+- **Production overlay** (`docker compose -f docker-compose.yml -f compose.prod.yml up -d`, Compose ≥ 2.24):
+  - `ports: !reset []` on backend, agent-service and pgvector. auth-proxy is published on `BACKEND_PORT` (8080) and is the only public API port.
+  - Required (`${VAR:?}`, compose stops before starting anything): `AGENT_` / `KNOWLEDGE_` / `MEMORY_` / `BACKEND_LITELLM_API_KEY` (no master-key fallback), `TRUSTED_PROXY_SECRET` (backend and proxy), `PGVECTOR_PASSWORD`.
+  - demo-frontend moves to profile `demo` (not started); `FRONTEND_LITELLM_API_KEY` has no fallback.
+  - `LANGFUSE_TRACING_ENVIRONMENT` defaults to `production`.
+  - LiteLLM (4000), Langfuse (3000) and SeaweedFS (8333) stay published; put them behind a private network or your own ingress.
 - Every service has a healthcheck and `restart: unless-stopped`.
 - SonarQube (`infra/sonarqube/compose.yml`, project name `sonarqube`) is a separate, optional, local-only compose project: `sonar-postgres` → `sonarqube` (:9000, Community Build pinned by `SONARQUBE_IMAGE_TAG`, Elasticsearch without mmap) → `sonar-scanner` (profile `scan`, repo mounted at `/usr/src`). It reads only `infra/sonarqube/.env` (`SONAR_DB_PASSWORD`, `SONAR_TOKEN`) and shares nothing with the app stack.
 
@@ -503,6 +571,12 @@ Build in roadmap order. Each step should end with green offline tests and a work
    4. Build memory-mcp, add `memory.py` (recall middleware and tools), and add the `orchestrator-memory` prompt.
    *Can change:* the long-term store, for example Mem0, behind the same MCP tools.
 5. **M5, demo UI.** Build the Streamlit app over the backend and gateway (§7.10).
+6. **M6, security.**
+   1. Add the auth proxy (§7.11) and `TRUSTED_PROXY_SECRET` in the backend (§7.7).
+   2. Parameterise the pgvector credentials.
+   3. Add `compose.prod.yml` (§10).
+   4. Add the `pre_mcp_call` guardrail and the memory guidance (§7.5, §7.9), and `check_keys.py`.
+   *Can change:* the identity provider (any JWKS issuer), or replace the proxy with oauth2-proxy and keep the same headers and secret.
 
 Conventions to keep while rebuilding:
 - Every builder accepts injected `model` / `retriever` / `tools` / `prompts` / sub-graphs / clients.
@@ -521,6 +595,7 @@ Conventions to keep while rebuilding:
   - fake retrievers with `ainvoke`
   - in-process FastMCP servers passed as the MCP "url"
   - a fake `AgentClient` (backend)
+  - auth-proxy: `httpx.MockTransport` as the backend (streamed bodies), locally signed HS256 tokens, and a fake JWKS client with an RSA key
   - fake memory clients and fake Langfuse clients
   - Streamlit `AppTest` with fake clients in `st.session_state["clients"]`
   - guardrail blocks: an `openai.BadRequestError` carrying the gateway's `Content blocked:` text, a model that starts raising it mid-conversation (with `InMemorySaver`, to check the rollback), and FastMCP tools raising `ToolError`
@@ -549,12 +624,15 @@ Conventions to keep while rebuilding:
 - Guardrails use LiteLLM's built-in content filter, not Presidio. It needs no extra containers and covers structured PII, secrets, prompt-injection keywords and harmful-output keywords. Names and addresses need NER, which is future work shared with M8 phase 2.
 - A blocked request gets a generic refusal, never the reason, so the rules can't be probed. Clients still see it is a block (A2A `REJECTED`, HTTP 422 `policy_blocked`), and operators see the rule in logs and Langfuse.
 - Guardrails are global (`default_on`), because per-key guardrails are an Enterprise feature. Per-key limits (models, MCP servers, agents, rpm/tpm, budget) are open source and set by `mint_keys.py`.
+- Authentication is a small own JWT proxy (`services/auth-proxy`), not oauth2-proxy + Keycloak. It is light (no extra database), testable offline, and accepts tokens from any IdP via JWKS later. The backend trusts identity headers only with a shared secret from the proxy (`X-Proxy-Secret`), so the internal network alone is not trusted.
+- Production differences live in one overlay file (`compose.prod.yml`) instead of a profile, because profiles can't remove ports or make variables required.
 - The demo frontend uses Streamlit (Python, no build step, native chat and status elements). It chats only through the backend. Memory admin and raw tool calls go to the MCP servers through the gateway with the frontend's own key, because the backend has no admin API and shouldn't grow one for a demo.
 
 ## Change log
 
 | Date | Change |
 |---|---|
+| 2026-12-12 | M6 verification and security. New `services/auth-proxy` (FastAPI + httpx + PyJWT: Bearer JWT via JWKS or HS256, identity headers from claims, client copies stripped, SSE relayed, 401 / 503 fail closed, `mint-token`). Backend `TRUSTED_PROXY_SECRET` (`X-Proxy-Secret`, 401 otherwise). pgvector credentials from `PGVECTOR_USER` / `PGVECTOR_PASSWORD`. New `compose.prod.yml` (no dev ports, required virtual keys and secrets, demo-frontend in profile `demo`). New `mcp-args-secrets` guardrail (`pre_mcp_call`); `remember` withholds a blocked save. Stricter `orchestrator-memory` prompt and recalled memories framed as notes. agent-service logs each run's identity. New `infra/litellm/check_keys.py`. Verified live: the LiteLLM A2A gateway forwards metadata; proxy 200 / spoofed headers ignored / 401 without token / 401 direct to backend / SSE; memory isolation between users; instruction-style memory refused; card, IBAN, AWS, GitHub and generic keys refused by `mcp-args-secrets`. |
 | 2026-12-12 | M12 local code quality: new `infra/sonarqube` (separate compose project: SonarQube Community Build 26.12 on :9000, `sonar-postgres`, `sonar-scanner` CLI 12.5 in profile `scan`), `scripts/sonar-scan.sh`, `sonar-project.properties` per Python service (`nimbus-<service>`), `pytest-cov` dev dependency with relative coverage paths, Ruff JSON imported as external issues. Local only, no CI. Verified on a throwaway instance: all 6 services scanned with coverage (49–87%), 0 bugs, 0 vulnerabilities. |
 | 2026-12-12 | M11 guardrails and key policies. LiteLLM `guardrails:` (built-in content filter, `default_on`): input PII and secrets (block or mask), prompt injection, MCP tool results, model output. agent-service detects blocks (`guardrails.py`), rolls back the blocked turn and ends the task `REJECTED` with a generic refusal (reason only in logs and Langfuse WARNING); blocked web or KB results are withheld instead of failing the run. Backend maps `REJECTED` to 422 `policy_blocked` (also as an SSE error). demo-frontend shows blocks as warnings, with a Guardrails preset group and scenario. New `infra/litellm/key_policies.json` + `mint_keys.py` for per-service virtual keys. Guardrails verified against the live gateway (card number and jailbreak blocked, normal questions answered). |
 | 2026-12-12 | Spec restructured as a rebuild spec: purpose and scope, tech stack, repo layout, architecture, service internals (orchestrator, RAG graph, web agent, A2A executor, memory, tracing and prompts, backend, MCP servers, gateway, demo frontend), data, start order, rebuild guide, testing, each with Mermaid diagrams. New root `ROADMAP.md` (milestones M0–M10). No behaviour change. |

@@ -51,6 +51,10 @@ Fill in every `<...>` placeholder. Generate secrets with `openssl rand -hex 32`.
 | `MEMORY_LITELLM_API_KEY` | `infra/litellm/.env` | no | memory-mcp | Optional virtual key; unset = master key |
 | `CORS_ORIGINS`, `BACKEND_PORT` | `.env` | no | backend | Allowed browser origins (comma-separated); host port (default 8080) |
 | `FRONTEND_PORT` | `.env` | no | demo-frontend | Host port of the Streamlit demo UI (default 8501) |
+| `TRUSTED_PROXY_SECRET` | `.env` | no (yes in prod) | backend, auth-proxy | Shared secret (`openssl rand -hex 32`). Set: the backend accepts identity headers only from the auth proxy and answers 401 to everything else. Leave unset in dev so demo-frontend can call the backend directly |
+| `AUTH_JWT_SECRET` or `AUTH_JWKS_URL` | `.env` | no (one of them for the proxy) | auth-proxy | How tokens are verified: an HS256 shared secret (dev, `openssl rand -hex 32`) or an identity provider's JWKS URL (production). Without either, the proxy answers 503 |
+| `AUTH_JWT_AUDIENCE`, `AUTH_JWT_ISSUER`, `AUTH_TENANT_CLAIM`, `AUTH_USER_CLAIM`, `AUTH_DEFAULT_TENANT`, `AUTH_PROXY_PORT` | `.env` | no | auth-proxy | Checked `aud` / `iss`; claim names for tenant (default `tenant_id`) and user (default `sub`); tenant for tokens without the claim; dev host port (default 8090) |
+| `PGVECTOR_USER`, `PGVECTOR_PASSWORD` | `.env` | no (password yes in prod) | pgvector, knowledge-mcp, ingest, memory-mcp | pgvector credentials (default `postgres` / `postgres`). Applied only when the volume is created; see [step 9](#9-production-overlay) to change them later |
 | `PLATFORM_POSTGRES_PASSWORD` | `infra/platform/.env` | yes | platform-postgres, langfuse, litellm | Password of the platform Postgres (databases `langfuse` and `litellm`) |
 | `REDIS_AUTH` | `infra/platform/.env` | yes | redis, langfuse, litellm | Redis password |
 | `LANGFUSE_SALT`, `LANGFUSE_NEXTAUTH_SECRET` | `infra/langfuse/.env` | yes | langfuse | Random secrets |
@@ -63,7 +67,7 @@ Fill in every `<...>` placeholder. Generate secrets with `openssl rand -hex 32`.
 | `LANGFUSE_IMAGE_TAG`, `SEAWEEDFS_IMAGE_TAG`, `LANGFUSE_PORT`, `SEAWEEDFS_S3_PORT` | `infra/langfuse/.env` | no | compose | Image pins (defaults `4`, `4.57`) and host ports (defaults 3000, 8333) |
 | `LITELLM_MASTER_KEY` | `infra/litellm/.env` | yes | litellm, all clients | Admin key for the gateway (starts with `sk-`). It is also the admin UI password. |
 | `LITELLM_SALT_KEY` | `infra/litellm/.env` | yes | litellm | Encrypts credentials stored in the LiteLLM DB. **Never change it** after first start. |
-| `AGENT_LITELLM_API_KEY`, `KNOWLEDGE_LITELLM_API_KEY`, `MEMORY_LITELLM_API_KEY`, `BACKEND_LITELLM_API_KEY`, `FRONTEND_LITELLM_API_KEY` | `infra/litellm/.env` | no | agent-service, knowledge-mcp, memory-mcp, backend, demo-frontend | Per-service virtual keys, created by `infra/litellm/mint_keys.py` (see [step 6](#6-per-service-litellm-keys-optional)). Default: the master key. |
+| `AGENT_LITELLM_API_KEY`, `KNOWLEDGE_LITELLM_API_KEY`, `MEMORY_LITELLM_API_KEY`, `BACKEND_LITELLM_API_KEY`, `FRONTEND_LITELLM_API_KEY` | `infra/litellm/.env` | no (yes in prod, except the frontend key) | agent-service, knowledge-mcp, memory-mcp, backend, demo-frontend | Per-service virtual keys, created by `infra/litellm/mint_keys.py` (see [step 6](#6-per-service-litellm-keys-optional)). Default in dev: the master key. |
 | `LITELLM_IMAGE_TAG`, `LITELLM_PORT` | `infra/litellm/.env` | no | compose | Image pin (default `v1.113.2`) and host port (default 4000) |
 
 The root `docker-compose.yml` hands each `include` only the `.env` files it needs, for interpolation: platform reads `infra/platform/.env`; langfuse adds `infra/langfuse/.env`; litellm adds `infra/litellm/.env`; our services (`services/compose.yml`) read the langfuse and litellm files. The root `.env` is always read and wins if the same name is set twice.
@@ -150,7 +154,7 @@ curl -X POST http://localhost:8080/chat -H "content-type: application/json" \
   -d '{"message": "Who is the CTO of Nimbus Robotics?"}'
 # -> {"answer": "...", "conversation_id": "<id>"}   reuse the id to continue the conversation
 # Without the two headers the request runs as DEFAULT_TENANT_ID / DEFAULT_USER_ID (anonymous: no long-term memory).
-# In production an auth proxy must set these headers and strip any sent by clients.
+# In dev the backend trusts these headers. In production only the auth proxy can set them (below).
 
 curl -N -X POST http://localhost:8080/chat/stream -H "content-type: application/json" \
   -H 'X-Tenant-Id: acme' -H 'X-User-Id: alice' \
@@ -171,7 +175,18 @@ curl -N -X POST http://localhost:8080/chat/stream -H "content-type: application/
 3. As `alice`, send "I prefer answers in bullet points", then start a new conversation: answers use bullets. As `bob`, they do not (long-term memory).
 4. Stop memory-mcp (`docker compose stop memory-mcp`): chat still works, without memories.
 
-If every user seems to share memories, the gateway is probably dropping the A2A metadata: call agent-service directly (port 9999) to compare (see `docs/risk.md`).
+Each run logs the identity the agent received: `docker compose logs agent-service | grep "run identity"` shows `tenant=acme user=alice ... metadata=yes`. If it shows `metadata=no` or every user as the default, the gateway is dropping the A2A metadata (verified working with LiteLLM `v1.113.2`; re-check after bumping the image).
+
+**Through the auth proxy** (port 8090 in dev; the only API port in production). Set `AUTH_JWT_SECRET` in the root `.env` and run `docker compose up -d auth-proxy`. Set `TRUSTED_PROXY_SECRET` as well if you want the backend to refuse direct calls:
+
+```bash
+TOKEN=$(uv run --project services/auth-proxy mint-token --tenant acme --user alice)   # HS256, 1 h
+curl -X POST http://localhost:8090/chat -H "content-type: application/json" \
+  -H "Authorization: Bearer $TOKEN" -d '{"message": "Which team am I on?"}'
+# Identity headers sent by the client are dropped: -H 'X-User-Id: bob' still runs as alice.
+# No or bad token -> 401 {"detail":"Not authenticated"}. No AUTH_* verifier set -> 503.
+# With TRUSTED_PROXY_SECRET set, the same call straight to :8080 -> 401.
+```
 
 **See it in Langfuse** (http://localhost:3000, project *Project-One*):
 
@@ -227,7 +242,14 @@ export LITELLM_MASTER_KEY=sk-...    # your master key, typed into the shell (the
 uv run --no-project python infra/litellm/mint_keys.py             # prints ENV_VAR=sk-... for new keys
 ```
 
-Paste the printed lines into `infra/litellm/.env`, then run `docker compose up -d`. Running the script again updates the policies of existing keys in place (the keys don't change), so edit `key_policies.json` and re-run it to change a limit. MCP server and agent names are resolved to the gateway's ids. Guardrails are not per key: they apply to every key (step 7).
+Paste the printed lines into `infra/litellm/.env`, then run `docker compose up -d`. Then check that each key reaches exactly what its policy allows. The script probes the gateway with every key exported in your shell, makes no model calls and changes nothing:
+
+```bash
+export AGENT_LITELLM_API_KEY=sk-... BACKEND_LITELLM_API_KEY=sk-...   # the keys you just pasted (any subset)
+uv run --no-project python infra/litellm/check_keys.py                # PASS / FAIL per model, MCP server, agent and limit
+```
+
+Running `mint_keys.py` again updates the policies of existing keys in place (the keys don't change), so edit `key_policies.json` and re-run it to change a limit. MCP server and agent names are resolved to the gateway's ids. Guardrails are not per key: they apply to every key (step 7).
 
 ## 7. Guardrails
 
@@ -235,6 +257,7 @@ The gateway checks every call with the guardrails in `infra/litellm/config.yaml`
 - Card numbers, IBANs, passports and API keys in what the model is sent are blocked. Emails and phone numbers are masked.
 - Prompt-injection and jailbreak phrases are blocked, both in user input and in MCP tool results.
 - Harmful content and secrets in model output are blocked.
+- Card numbers, IBANs and API keys in MCP tool **arguments** are blocked (`mcp-args-secrets`), so nobody can write them into memory-mcp, not even the demo-frontend Memory page.
 
 A blocked chat returns HTTP 422 with `{"detail": "Sorry, I can't help with that request.", "code": "policy_blocked"}`. The reason is never shown to the user; it is in `docker compose logs agent-service` ("Run blocked by guardrail: ...") and on the Langfuse trace (level WARNING). To try it, use the **Guardrails: blocked** and **Guardrails: allowed** prompt groups on the demo-frontend Chat page, or the Guardrails scenario:
 
@@ -276,6 +299,33 @@ After editing the rules, run `docker compose restart litellm`.
 
 Per-service config: `services/<name>/sonar-project.properties` (sources `src`, tests `tests`, Python 3.13, report paths) and `[tool.coverage.run] relative_files = true` in its `pyproject.toml`. The relative paths let the Linux scanner container match the coverage files. Report files (`coverage.xml`, `ruff-report.json`, `.scannerwork/`) are git-ignored. Stop it with `docker compose -f infra/sonarqube/compose.yml down`; add `-v` to delete its data, which also deletes the admin password and tokens.
 
+## 9. Production overlay
+
+`compose.prod.yml` layers production settings over the normal stack (Docker Compose ≥ 2.24):
+
+```bash
+docker compose -f docker-compose.yml -f compose.prod.yml up -d --build
+```
+
+What changes:
+- **One public API port.** auth-proxy listens on `BACKEND_PORT` (8080). The backend, agent-service (9999) and pgvector (5433) have no host ports.
+- **Required settings.** Compose stops before starting anything if one of these is missing:
+  - `AGENT_`, `KNOWLEDGE_`, `MEMORY_` and `BACKEND_LITELLM_API_KEY`, minted in [step 6](#6-per-service-litellm-keys-optional). There is no master-key fallback.
+  - `TRUSTED_PROXY_SECRET`.
+  - `PGVECTOR_PASSWORD`.
+- **Identity** comes only from tokens. Set `AUTH_JWKS_URL` (plus `AUTH_JWT_ISSUER` / `AUTH_JWT_AUDIENCE`) to your identity provider. Map its claims with `AUTH_TENANT_CLAIM` / `AUTH_USER_CLAIM`, or use `AUTH_DEFAULT_TENANT` for a single-tenant setup. The HS256 `AUTH_JWT_SECRET` and `mint-token` are for dev.
+- **demo-frontend is not started** (profile `demo`). It has no login and its key can read any user's memories.
+- LiteLLM (4000), Langfuse (3000) and SeaweedFS (8333) keep their ports. Put them on a private network or behind your own ingress.
+
+**pgvector password on an existing volume.** `PGVECTOR_PASSWORD` is applied only when the data volume is first created. To change it on an existing one, do this before restarting with the new value:
+
+```bash
+docker compose exec pgvector psql -U postgres -c "ALTER USER postgres PASSWORD '<new password>';"
+# then set PGVECTOR_PASSWORD=<new password> in .env and: docker compose up -d
+```
+
+Check the overlay without starting it: `docker compose -f docker-compose.yml -f compose.prod.yml config --quiet`. It prints only missing variables, never values.
+
 ## Changing models or providers
 
 Edit `infra/litellm/config.yaml` and restart the gateway (`docker compose restart litellm`). The services only know the aliases `orchestrator-llm`, `worker-llm` and `text-embedding-3-small`, so you never change code to switch provider. Changing the upstream **embedding** model changes the vector space, so re-run `ingest` afterwards.
@@ -296,7 +346,11 @@ Edit `infra/litellm/config.yaml` and restart the gateway (`docker compose restar
 | A normal question is declined (false positive) | Find the rule in the agent-service log, then remove or narrow that pattern or category in `infra/litellm/config.yaml` (`guardrails:`) and `docker compose restart litellm`. |
 | `/chat` returns 504 | The agent took longer than `AGENT_TIMEOUT_SECONDS` (default 120). |
 | HTTP 429 from Groq | Free-tier rate limit. LiteLLM retries twice and falls back from `worker-llm` to `orchestrator-llm`; otherwise wait a minute. |
-| 401 from LiteLLM | The service's LiteLLM key is wrong or lacks access to the model, MCP server or agent. |
+| 401 from LiteLLM | The service's LiteLLM key is wrong or lacks access to the model, MCP server or agent. Run `check_keys.py` (step 6). |
+| backend answers 401 `Not authenticated` | `TRUSTED_PROXY_SECRET` is set, so the backend only accepts calls through the auth proxy. Use port 8090 with a token, or unset the secret in dev (demo-frontend calls the backend directly). |
+| auth-proxy answers 401 | Missing, expired or invalid token, or the wrong audience or issuer. The reason is in `docker compose logs auth-proxy` (`Rejected /chat: ...`). |
+| auth-proxy answers 503 `Auth is not configured` | Neither `AUTH_JWT_SECRET` nor `AUTH_JWKS_URL` is set. |
+| knowledge-mcp / memory-mcp can't log in to pgvector after setting `PGVECTOR_PASSWORD` | The volume still has the old password. Run `ALTER USER` as in step 9, or reset the volume. |
 | Dimension mismatch after changing the embedding model | Re-run ingest to rebuild the collection. |
 | `port is already allocated` | Another program uses a host port. Set `BACKEND_PORT`, `LANGFUSE_PORT`, `LITELLM_PORT` or `SEAWEEDFS_S3_PORT`. |
 | `AGENT_REDIS_PASSWORD` is required | Set it in the root `.env` (`openssl rand -hex 32`). |
