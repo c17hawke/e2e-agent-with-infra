@@ -1,0 +1,38 @@
+[project]
+name = "auth-proxy"
+version = "0.1.0"
+description = "Auth proxy in front of the backend: verifies a JWT and sets the caller identity"
+requires-python = ">=3.13"
+dependencies = [
+    "fastapi>=0.168.0",
+    "httpx>=0.29.0",
+    "pyjwt[crypto]>=2.15.1",
+    "python-dotenv>=1.2.4",
+    "uvicorn>=0.56.0",
+]
+
+[project.scripts]
+auth-proxy = "auth_proxy.main:main"
+mint-token = "auth_proxy.mint_token:main"
+
+[build-system]
+requires = ["uv_build>=0.9.25,<0.10.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
+    "ruff>=0.17.7",
+]
+
+[tool.uv.build-backend]
+module-name = "auth_proxy"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.coverage.run]
+# Relative paths in coverage.xml, so the SonarQube scanner (a Linux container) can map them.
+source = ["src"]
+relative_files = true
