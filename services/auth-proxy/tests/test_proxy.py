@@ -37,10 +37,17 @@ def token(claims=None, secret=SECRET, ttl=300, **extra):
 class Backend:
     """Records what the proxy forwarded and answers like the real backend."""
 
-    def __init__(self, status=200, body=b'{"answer":"hi","conversation_id":"c1"}', ctype=None):
+    def __init__(
+        self,
+        status=200,
+        body=b'{"answer":"hi","conversation_id":"c1"}',
+        ctype=None,
+        headers=None,
+    ):
         self.requests: list[httpx.Request] = []
         self.status, self.body = status, body
         self.ctype = ctype or "application/json"
+        self.headers = headers or {}
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -50,7 +57,8 @@ class Backend:
             for i in range(0, len(body), 16):
                 yield body[i : i + 16]
 
-        return httpx.Response(self.status, content=chunks(), headers={"content-type": self.ctype})
+        headers = {"content-type": self.ctype, **self.headers}
+        return httpx.Response(self.status, content=chunks(), headers=headers)
 
 
 def client(backend, settings=SETTINGS, **kwargs):
@@ -111,7 +119,8 @@ def test_unauthenticated_requests_get_401_and_never_reach_the_backend(headers):
     with client(backend) as c:
         r = c.post("/chat", json={"message": "x"}, headers=headers)
         s = c.post("/chat/stream", json={"message": "x"}, headers=headers)
-    assert r.status_code == s.status_code == 401
+        e = c.post("/export", json={"answer": "x"}, headers=headers)
+    assert r.status_code == s.status_code == e.status_code == 401
     assert r.json() == {"detail": "Not authenticated"}  # no reason leaks to the client
     assert r.headers["www-authenticate"] == "Bearer"
     assert backend.requests == []
@@ -145,6 +154,39 @@ def test_stream_is_relayed_unchanged():
     assert backend.requests[0].url.path == "/chat/stream"
 
 
+def test_export_is_relayed_with_file_headers_and_identity():
+    pdf = b"%PDF-1.4\n" + bytes(range(256)) * 4 + b"%%EOF"
+    backend = Backend(
+        body=pdf,
+        ctype="application/pdf",
+        headers={
+            "content-disposition": 'attachment; filename="nimbus-answer-01234567.pdf"',
+            "x-ai-generated": "true",
+        },
+    )
+    spoofed = {**auth(token()), "X-User-Id": "bob", "X-Proxy-Secret": "guess"}
+    body = {"answer": "hi", "provenance": None, "format": "pdf"}
+    with client(backend) as c:
+        r = c.post("/export", json=body, headers=spoofed)
+    assert r.status_code == 200
+    assert r.content == pdf
+    assert r.headers["content-type"] == "application/pdf"
+    assert r.headers["content-disposition"] == 'attachment; filename="nimbus-answer-01234567.pdf"'
+    assert r.headers["x-ai-generated"] == "true"
+    sent = backend.requests[0]
+    assert sent.url.path == "/export"
+    assert sent.headers.get_list("x-user-id") == ["alice"]
+    assert sent.headers.get_list("x-proxy-secret") == [PROXY_SECRET]
+    assert "authorization" not in sent.headers
+
+
+def test_export_provenance_error_passes_through():
+    invalid = b'{"detail":"Provenance check failed","code":"provenance_invalid"}'
+    with client(Backend(status=400, body=invalid)) as c:
+        r = c.post("/export", json={"answer": "x"}, headers=auth(token()))
+    assert r.status_code == 400 and r.json()["code"] == "provenance_invalid"
+
+
 def test_backend_errors_pass_through():
     blocked = b'{"detail":"I can\'t help with that.","code":"policy_blocked"}'
     backend = Backend(status=422, body=blocked)
@@ -170,6 +212,7 @@ def test_only_the_chat_api_is_exposed():
     with client(Backend()) as c:
         assert c.get("/health").json() == {"status": "ok"}
         assert c.get("/chat", headers=auth(token())).status_code == 405
+        assert c.get("/export", headers=auth(token())).status_code == 405
         assert c.post("/admin", headers=auth(token())).status_code == 404
 
 

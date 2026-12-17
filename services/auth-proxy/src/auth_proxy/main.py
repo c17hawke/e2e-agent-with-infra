@@ -1,10 +1,11 @@
 """Auth proxy in front of the backend. Run with ``uv run auth-proxy`` (port 8000).
 
-For ``POST /chat`` and ``POST /chat/stream`` it:
+For ``POST /chat``, ``POST /chat/stream`` and ``POST /export`` it:
 1. verifies the ``Authorization: Bearer <JWT>`` (401 with a generic message if it fails),
 2. drops any client copies of ``X-Tenant-Id`` / ``X-User-Id`` / ``X-Proxy-Secret``,
 3. sets them from the token's claims (and the shared ``TRUSTED_PROXY_SECRET``),
-4. relays the request to the backend and streams the answer back unchanged (SSE included).
+4. relays the request to the backend and streams the answer back unchanged (SSE and export
+   files included, with their ``Content-Type``, ``Content-Disposition`` and ``X-AI-Generated``).
 
 ``GET /health`` is answered here. Every other path is 404: only the chat API is exposed.
 """
@@ -47,7 +48,7 @@ STRIPPED_REQUEST = HOP_BY_HOP | {
     "x-user-id",
     "x-proxy-secret",
 }
-FORWARDED_PATHS = ("/chat", "/chat/stream")
+FORWARDED_PATHS = ("/chat", "/chat/stream", "/export")
 
 
 def _unauthorized() -> JSONResponse:
@@ -88,6 +89,7 @@ def create_app(
             allow_origins=list(settings.cors_origins),
             allow_methods=["GET", "POST"],
             allow_headers=["Authorization", "Content-Type", "Accept"],
+            expose_headers=["Content-Disposition", "X-AI-Generated"],
         )
 
     @app.get("/health")

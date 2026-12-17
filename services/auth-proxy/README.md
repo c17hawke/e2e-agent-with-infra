@@ -2,7 +2,7 @@
 
 The public entry point for the chat API in production. It verifies the caller's JWT, sets the trusted identity headers and relays the request to the backend.
 
-- `POST /chat` and `POST /chat/stream` (SSE) are forwarded to `UPSTREAM_URL` (default `http://backend:8000`) after `Authorization: Bearer <JWT>` is verified. `GET /health` is answered locally. Every other path is 404. A missing or invalid token gets 401 `{"detail": "Not authenticated"}`. The reason only goes to the logs.
+- `POST /chat`, `POST /chat/stream` (SSE) and `POST /export` (file download) are forwarded to `UPSTREAM_URL` (default `http://backend:8000`) after `Authorization: Bearer <JWT>` is verified. `GET /health` is answered locally. Every other path is 404. A missing or invalid token gets 401 `{"detail": "Not authenticated"}`. The reason only goes to the logs.
 - Client copies of `X-Tenant-Id`, `X-User-Id` and `X-Proxy-Secret` are dropped. The proxy sets them from the token's claims (`AUTH_TENANT_CLAIM`, default `tenant_id`; `AUTH_USER_CLAIM`, default `sub`) and from `TRUSTED_PROXY_SECRET`. The backend needs the same `TRUSTED_PROXY_SECRET`.
 - Token verification uses one of two sources:
   - `AUTH_JWKS_URL`: an identity provider such as Keycloak or Auth0, with RS/ES/PS algorithms.
