@@ -13,12 +13,31 @@ from demo_frontend.ui import Clients
 APP = str(Path(__file__).parents[1] / "src" / "demo_frontend" / "streamlit_app.py")
 
 
+PROVENANCE = {
+    "version": 1,
+    "id": "0123456789abcdef",
+    "sha256": "0" * 64,
+    "generator": "nimbus-assistant",
+    "models": ["orchestrator-llm"],
+    "created_at": "2026-12-18T10:00:00Z",
+    "alg": "Ed25519",
+    "kid": "k1",
+    "signature": "c2ln",
+}
+
+
 class FakeBackend:
     base_url = "http://backend"
 
-    def __init__(self, fail: BackendError | None = None) -> None:
+    def __init__(self, fail: BackendError | None = None, provenance=PROVENANCE) -> None:
         self.calls: list[tuple[str, str, str | None]] = []
         self.fail = fail
+        self.provenance = provenance
+        self.exports: list[tuple[str, str]] = []
+
+    def export(self, answer, provenance, fmt, identity=None, title=None):
+        self.exports.append((answer, fmt))
+        return b"file", f"nimbus-answer-01234567.{fmt}", "application/octet-stream"
 
     def health(self):
         return {"status": "ok"}
@@ -28,7 +47,9 @@ class FakeBackend:
         if self.fail:
             raise self.fail
         return ChatResult(
-            f"answer to: {message[:40]}", conversation_id or f"conv-{len(self.calls)}"
+            f"answer to: {message[:40]}",
+            conversation_id or f"conv-{len(self.calls)}",
+            provenance=self.provenance,
         )
 
     def stream_chat(self, message, identity, conversation_id=None):
@@ -36,7 +57,14 @@ class FakeBackend:
         if self.fail:
             raise self.fail
         yield StreamEvent("status", {"text": "Calling ask_knowledge_base"})
-        yield StreamEvent("answer", {"text": f"streamed: {message[:40]}"})
+        yield StreamEvent(
+            "answer",
+            {
+                "text": f"streamed: {message[:40]}",
+                "ai_generated": True,
+                "provenance": self.provenance,
+            },
+        )
         yield StreamEvent("done", {"conversation_id": conversation_id or "conv-s"})
 
 
@@ -257,3 +285,54 @@ def test_guardrail_scenario_shows_declined_steps():
     assert len(backend.calls) == 3
     assert sum(REFUSAL in w.value for w in at.warning) == 2
     assert not at.error
+
+
+# --- AI-generated label and export --------------------------------------------------------------
+
+
+def _captions(at: AppTest) -> str:
+    return "\n".join(str(c.value) for c in at.caption)
+
+
+def _answer_id(at: AppTest) -> str:
+    chat = next(iter(at.session_state["chats"].values()))
+    return chat["messages"][-1]["id"]
+
+
+def test_streamed_answer_is_labelled_and_exportable(fakes):
+    backend, gateway = fakes
+    at = _app(backend, gateway)
+    at.chat_input[0].set_value("hello").run()
+    assert not at.exception
+    assert "AI-generated · provenance `01234567` (signed)" in _captions(at)
+    msg_id = _answer_id(at)
+    keys = {b.key for b in at.download_button}
+    assert keys == {f"export_{msg_id}_{fmt}" for fmt in ("md", "pdf", "docx")}
+    assert [b.label for b in at.download_button] == ["Markdown", "PDF", "DOCX"]
+    chat = next(iter(at.session_state["chats"].values()))
+    assert chat["messages"][-1]["provenance"] == PROVENANCE
+    assert backend.exports == []  # files are rendered only when a button is clicked
+
+
+def test_blocking_answer_without_signature_or_record():
+    backend = FakeBackend(provenance={**PROVENANCE, "signature": None})
+    at = _app(backend, FakeGateway())
+    at.toggle(key="stream_mode").set_value(False).run()
+    at.chat_input[0].set_value("hello").run()
+    assert "provenance `01234567` (unsigned)" in _captions(at)
+
+    old = FakeBackend(provenance=None)
+    at = _app(old, FakeGateway())
+    at.chat_input[0].set_value("hello").run()
+    assert not at.exception
+    assert "AI-generated · no provenance record" in _captions(at)
+    assert len(at.download_button) == 3
+
+
+def test_declined_answers_have_no_ai_label_or_export():
+    backend = FakeBackend(fail=BackendError(422, REFUSAL, code="policy_blocked"))
+    at = _app(backend, FakeGateway())
+    at.chat_input[0].set_value("my card is 4111 1111 1111 1111").run()
+    assert not at.exception
+    assert "AI-generated" not in _captions(at)
+    assert len(at.download_button) == 0

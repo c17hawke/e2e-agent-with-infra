@@ -3,7 +3,7 @@
 A Streamlit demo UI for the whole system, with pre-canned inputs on every page. It doesn't import any other service.
 
 - Pages:
-  - **Chat** (backend `POST /chat/stream` or `POST /chat`, with the identity as `X-Tenant-Id` / `X-User-Id` headers)
+  - **Chat** (backend `POST /chat/stream` or `POST /chat`, with the identity as `X-Tenant-Id` / `X-User-Id` headers); each answer shows an AI-generated label with its provenance id and an Export menu (Markdown, PDF, DOCX via backend `POST /export`)
   - **Memory** (memory-mcp list / search / save / delete / forget)
   - **Tools** (knowledge-mcp and web-search-mcp, called raw)
   - **Scenarios** (scripted multi-step demos)

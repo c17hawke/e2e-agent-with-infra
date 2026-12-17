@@ -4,10 +4,12 @@ import httpx
 import pytest
 
 from demo_frontend.backend_client import (
+    EXPORT_FORMATS,
     BackendClient,
     BackendError,
     Identity,
     StreamEvent,
+    export_filename,
     parse_sse,
 )
 
@@ -136,3 +138,73 @@ def test_stream_chat_http_error_raises():
     with pytest.raises(BackendError) as info:
         list(client.stream_chat("x", Identity("dev", "bad id!")))
     assert info.value.status == 400
+
+
+# --- Provenance and export -----------------------------------------------------------------------
+
+RECORD = {"id": "abcdef0123456789", "sha256": "0" * 64, "signature": "c2ln"}
+
+
+def test_chat_returns_provenance_and_ai_label():
+    body = {"answer": "hi", "conversation_id": "c1", "ai_generated": True, "provenance": RECORD}
+    result = _client(lambda request: httpx.Response(200, json=body)).chat("x", ALICE)
+    assert result.ai_generated is True and result.provenance == RECORD
+
+
+def test_chat_from_older_backend_has_no_provenance():
+    body = {"answer": "hi", "conversation_id": "c1"}
+    result = _client(lambda request: httpx.Response(200, json=body)).chat("x", ALICE)
+    assert result.ai_generated is True and result.provenance is None
+
+
+def test_stream_answer_event_carries_provenance():
+    answer = json.dumps({"text": "hi", "ai_generated": True, "provenance": RECORD})
+    body = f"event: answer\ndata: {answer}\n\n"
+    client = _client(lambda request: httpx.Response(200, text=body))
+    (event,) = list(client.stream_chat("x", ALICE))
+    assert event.data["provenance"] == RECORD and event.data["ai_generated"] is True
+
+
+def test_export_posts_answer_and_returns_file():
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["path"] = request.url.path
+        seen["body"] = json.loads(request.content)
+        seen["user"] = request.headers.get("x-user-id")
+        return httpx.Response(
+            200,
+            content=b"%PDF-1.4",
+            headers={
+                "content-type": "application/pdf",
+                "content-disposition": 'attachment; filename="nimbus-answer-abcdef01.pdf"',
+                "x-ai-generated": "true",
+            },
+        )
+
+    content, filename, mime = _client(handler).export("hi", RECORD, "pdf", ALICE)
+    assert content == b"%PDF-1.4" and mime == "application/pdf"
+    assert filename == "nimbus-answer-abcdef01.pdf"
+    assert seen == {
+        "path": "/export",
+        "body": {"answer": "hi", "provenance": RECORD, "format": "pdf"},
+        "user": "alice",
+    }
+
+
+def test_export_falls_back_to_local_filename_and_mime():
+    client = _client(lambda request: httpx.Response(200, content=b"---"))
+    content, filename, mime = client.export("hi", None, "md")
+    assert filename == "nimbus-answer-export.md" == export_filename(None, "md")
+    assert export_filename(RECORD, "docx") == "nimbus-answer-abcdef01.docx"
+    assert set(EXPORT_FORMATS) == {"md", "pdf", "docx"}
+
+
+def test_export_provenance_mismatch_is_an_error():
+    body = {"detail": "Provenance check failed", "code": "provenance_invalid"}
+    client = _client(lambda request: httpx.Response(400, json=body))
+    with pytest.raises(BackendError) as info:
+        client.export("edited", RECORD, "md")
+    assert info.value.status == 400 and info.value.code == "provenance_invalid"
+    with pytest.raises(ValueError):
+        client.export("x", None, "exe")

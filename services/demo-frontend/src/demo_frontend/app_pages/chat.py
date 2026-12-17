@@ -6,7 +6,12 @@ import uuid
 import streamlit as st
 
 from demo_frontend import ui
-from demo_frontend.backend_client import POLICY_BLOCKED, BackendError
+from demo_frontend.backend_client import (
+    EXPORT_FORMATS,
+    POLICY_BLOCKED,
+    BackendError,
+    export_filename,
+)
 from demo_frontend.presets import CHAT_PROMPTS
 
 clients = ui.get_clients()
@@ -32,6 +37,45 @@ def _show_meta(msg: dict) -> None:
     if msg.get("conversation_id"):
         parts.append(f"conversation `{msg['conversation_id'][:8]}…`")
     st.caption(" · ".join(parts))
+
+
+def _ai_label(provenance: dict | None) -> str:
+    """Caption that marks an answer as AI-generated, with its provenance id if any."""
+    label = ":blue-badge[:material/smart_toy: AI] AI-generated"
+    if not provenance or not provenance.get("id"):
+        return f"{label} · no provenance record"
+    signed = "signed" if provenance.get("signature") else "unsigned"
+    return f"{label} · provenance `{str(provenance['id'])[:8]}` ({signed})"
+
+
+def _exporter(answer: str, provenance: dict | None, fmt: str):
+    """Deferred download data: the backend renders the file only when the button is clicked."""
+
+    def fetch() -> bytes:
+        content, _, _ = clients.backend.export(answer, provenance, fmt, identity)
+        return content
+
+    return fetch
+
+
+def _show_ai_footer(msg: dict) -> None:
+    with st.container(horizontal=True, vertical_alignment="center"):
+        st.caption(_ai_label(msg.get("provenance")))
+        with st.popover(
+            "Export", icon=":material/download:", type="tertiary", key=f"export_{msg['id']}"
+        ):
+            st.caption("Files carry the AI-generated label and provenance in their metadata.")
+            for fmt, (label, mime) in EXPORT_FORMATS.items():
+                st.download_button(
+                    label,
+                    data=_exporter(msg["content"], msg.get("provenance"), fmt),
+                    file_name=export_filename(msg.get("provenance"), fmt),
+                    mime=mime,
+                    key=f"export_{msg['id']}_{fmt}",
+                    on_click="ignore",
+                    icon=":material/description:",
+                    width="stretch",
+                )
 
 
 # --- Controls and pre-canned prompts -----------------------------------------------------------
@@ -85,6 +129,7 @@ for msg in messages:
             st.error(msg["content"], title=msg["error"], icon=":material/error:")
         else:
             st.markdown(msg["content"])
+            _show_ai_footer(msg)
         _show_meta(msg)
 
 # --- New turn ----------------------------------------------------------------------------------
@@ -93,6 +138,7 @@ for msg in messages:
 def _stream_reply(prompt: str) -> dict:
     steps: list[dict] = []
     answer, error, blocked = "", None, False
+    provenance = None
     start = time.monotonic()
     with st.status(":shimmer[Thinking]", type="compact", expanded=True) as thinking:
         try:
@@ -106,6 +152,7 @@ def _stream_reply(prompt: str) -> dict:
                     )
                 elif event.event == "answer":
                     answer = event.data.get("text", "")
+                    provenance = event.data.get("provenance")
                 elif event.event == "done":
                     chat["conversation_id"] = event.data.get("conversation_id")
                 elif event.event == "error":
@@ -129,6 +176,7 @@ def _stream_reply(prompt: str) -> dict:
         "steps": steps,
         "seconds": seconds,
         "mode": "stream",
+        "provenance": provenance,
     }
 
 
@@ -139,7 +187,9 @@ def _blocking_reply(prompt: str) -> dict:
             result = clients.backend.chat(prompt, identity, chat["conversation_id"])
         chat["conversation_id"] = result.conversation_id
         content, error, blocked = result.answer, None, False
+        provenance = result.provenance
     except BackendError as exc:
+        provenance = None
         content, error = exc.detail, f"Backend error {exc.status or '(unreachable)'}"
         blocked = exc.blocked
     seconds = round(time.monotonic() - start, 1)
@@ -150,6 +200,7 @@ def _blocking_reply(prompt: str) -> dict:
         "steps": [],
         "seconds": seconds,
         "mode": "blocking",
+        "provenance": provenance,
     }
 
 

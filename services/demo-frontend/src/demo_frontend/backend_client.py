@@ -1,4 +1,5 @@
-"""HTTP client for the backend: `GET /health`, `POST /chat` and `POST /chat/stream` (SSE).
+"""HTTP client for the backend: `GET /health`, `POST /chat`, `POST /chat/stream` (SSE) and
+`POST /export` (the answer as a Markdown, PDF or DOCX file labelled AI-generated).
 
 The frontend talks to the agent only through the backend, which owns the A2A connection. The
 caller's identity travels as the `X-Tenant-Id` / `X-User-Id` headers the backend trusts.
@@ -7,6 +8,7 @@ caller's identity travels as the `X-Tenant-Id` / `X-User-Id` headers the backend
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
@@ -52,10 +54,32 @@ class BackendError(Exception):
         return self.code == POLICY_BLOCKED
 
 
+EXPORT_FORMATS: dict[str, tuple[str, str]] = {
+    # format -> (label, MIME type)
+    "md": ("Markdown", "text/markdown"),
+    "pdf": ("PDF", "application/pdf"),
+    "docx": ("DOCX", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+}
+
+
 @dataclass(frozen=True)
 class ChatResult:
     answer: str
     conversation_id: str
+    ai_generated: bool = True
+    # The agent's provenance record (id, sha256, signature, ...); None from an older backend.
+    provenance: dict[str, Any] | None = None
+
+
+def export_filename(provenance: dict[str, Any] | None, fmt: str) -> str:
+    """The file name the backend gives an export (``nimbus-answer-<id8>.<ext>``)."""
+    pid = re.sub(r"[^A-Za-z0-9_-]", "", str((provenance or {}).get("id") or ""))[:8]
+    return f"nimbus-answer-{pid or 'export'}.{fmt}"
+
+
+def _filename_from(response: httpx.Response, fallback: str) -> str:
+    match = re.search(r'filename="?([^";]+)"?', response.headers.get("content-disposition", ""))
+    return match.group(1) if match else fallback
 
 
 @dataclass(frozen=True)
@@ -172,7 +196,12 @@ class BackendClient:
         if response.status_code != 200:
             raise _error(response)
         data = response.json()
-        return ChatResult(answer=data["answer"], conversation_id=data["conversation_id"])
+        return ChatResult(
+            answer=data["answer"],
+            conversation_id=data["conversation_id"],
+            ai_generated=bool(data.get("ai_generated", True)),
+            provenance=data.get("provenance"),
+        )
 
     def stream_chat(
         self, message: str, identity: Identity, conversation_id: str | None = None
@@ -192,3 +221,34 @@ class BackendClient:
                     yield from parse_sse(response.iter_lines())
         except httpx.HTTPError as exc:
             raise BackendError(None, str(exc) or type(exc).__name__) from exc
+
+    def export(
+        self,
+        answer: str,
+        provenance: dict[str, Any] | None,
+        fmt: str,
+        identity: Identity | None = None,
+        title: str | None = None,
+    ) -> tuple[bytes, str, str]:
+        """`POST /export`: returns (file bytes, file name, MIME type).
+
+        The backend checks the provenance against the answer first; a mismatch is a
+        `BackendError` with status 400 and code `provenance_invalid`.
+        """
+        if fmt not in EXPORT_FORMATS:
+            raise ValueError(f"Unsupported export format: {fmt}")
+        body: dict[str, Any] = {"answer": answer, "provenance": provenance, "format": fmt}
+        if title:
+            body["title"] = title
+        try:
+            with self._client() as http:
+                response = http.post(
+                    "/export", json=body, headers=identity.headers() if identity else {}
+                )
+        except httpx.HTTPError as exc:
+            raise BackendError(None, str(exc) or type(exc).__name__) from exc
+        if response.status_code != 200:
+            raise _error(response)
+        mime = response.headers.get("content-type", EXPORT_FORMATS[fmt][1]).split(";")[0]
+        filename = _filename_from(response, export_filename(provenance, fmt))
+        return response.content, filename, mime
