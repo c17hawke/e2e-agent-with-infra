@@ -50,6 +50,42 @@ def test_detects_wrapped_and_grouped_blocks():
     assert guardrail_block_reason(ToolResultBlocked("why")) == "why"
 
 
+def _wrapped_400(message: str) -> openai.BadRequestError:
+    """A gateway 400 whose body only carries ``message`` (Presidio / OpenAI moderation style)."""
+    body = {"error": {"message": message, "type": "None", "param": "None", "code": "400"}}
+    response = httpx.Response(400, request=httpx.Request("POST", "http://litellm/v1/chat"))
+    return openai.BadRequestError(f"Error code: 400 - {body}", response=response, body=body)
+
+
+def test_detects_presidio_block():
+    text = (
+        "Blocked entity detected: US_SSN by Guardrail: input-pii-highrisk. "
+        "This entity is not allowed to be used in this request."
+    )
+    assert guardrail_block_reason(_wrapped_400(text)) == "presidio: US_SSN"
+    assert guardrail_block_reason(RuntimeError(text)) == "presidio: US_SSN"
+    assert (
+        guardrail_block_reason(
+            ToolError("Error: Blocked PII entity detected - Blocked entity detected")
+        )
+        == "presidio"
+    )
+    try:
+        try:
+            raise _wrapped_400(text)
+        except openai.BadRequestError as inner:
+            raise RuntimeError("model call failed") from inner
+    except RuntimeError as outer:
+        assert guardrail_block_reason(outer) == "presidio: US_SSN"
+
+
+def test_detects_openai_moderation_block():
+    text = "Violated OpenAI moderation policy"
+    assert guardrail_block_reason(_wrapped_400(text)) == "openai_moderation"
+    group = ExceptionGroup("tasks", [ValueError("x"), ToolError(f"{text}: violence")])
+    assert guardrail_block_reason(group) == "openai_moderation"
+
+
 def test_ignores_other_errors():
     assert guardrail_block_reason(_bad_request("context length exceeded")) is None
     assert guardrail_block_reason(RuntimeError("boom")) is None
