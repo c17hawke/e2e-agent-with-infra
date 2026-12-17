@@ -21,6 +21,7 @@ from agent_service.prompts import (
     RAG_REWRITE_QUERY,
     PromptProvider,
     get_prompt_provider,
+    system_prompt_text,
     with_prompt,
 )
 
@@ -44,10 +45,12 @@ def build_rag_graph(
     retriever: Retriever | None = None,
     k: int = 4,
     prompts: PromptProvider | None = None,
+    canary: str | None = None,
 ) -> CompiledStateGraph:
     """Compile the RAG graph (use ``ainvoke``). ``model``/``retriever``/``prompts`` can be injected.
 
     Prompts are fetched on each run, so Langfuse prompt edits apply without a restart.
+    ``canary`` overrides ``PROMPT_CANARY`` for the system prompts (``""`` = none).
     """
     if model is None:
         model = get_chat_model("worker")
@@ -63,7 +66,7 @@ def build_rag_graph(
     def rewrite_query(state: RAGState) -> RAGState:
         prompt = prompts.get(RAG_REWRITE_QUERY)
         msg = with_prompt(model, prompt).invoke(
-            [SystemMessage(prompt.format()), HumanMessage(state["question"])]
+            [SystemMessage(system_prompt_text(prompt, canary)), HumanMessage(state["question"])]
         )
         return {"search_query": message_text(msg) or state["question"]}
 
@@ -78,7 +81,7 @@ def build_rag_graph(
         prompt = prompts.get(RAG_GRADE_DOCUMENT)
         inputs = [
             [
-                SystemMessage(prompt.format()),
+                SystemMessage(system_prompt_text(prompt, canary)),
                 HumanMessage(f"Question: {state['question']}\n\nDocument:\n{d.page_content}"),
             ]
             for d in docs
@@ -102,7 +105,7 @@ def build_rag_graph(
         prompt = prompts.get(RAG_ANSWER)
         msg = with_prompt(model, prompt).invoke(
             [
-                SystemMessage(prompt.format(context=context)),
+                SystemMessage(system_prompt_text(prompt, canary, context=context)),
                 HumanMessage(state["question"]),
             ]
         )

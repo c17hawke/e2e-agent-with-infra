@@ -112,6 +112,15 @@ def get_memory_settings() -> MemorySettings:
     )
 
 
+def get_prompt_canary() -> str:
+    """``PROMPT_CANARY``: a secret token appended to every system prompt ("" = off).
+
+    The LiteLLM gateway blocks any model output that contains it, which catches system-prompt
+    leaks. Read on every call (not cached), so it can change without a restart.
+    """
+    return _env("PROMPT_CANARY")
+
+
 @dataclass(frozen=True)
 class LangfuseSettings:
     public_key: str

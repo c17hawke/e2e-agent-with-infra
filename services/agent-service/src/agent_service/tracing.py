@@ -70,6 +70,23 @@ class RunTrace:
         if self.observation is not None:
             self.observation.update(output=output)
 
+    @property
+    def trace_id(self) -> str | None:
+        """The Langfuse trace id of this run, or None when untraced."""
+        return getattr(self.observation, "trace_id", None) if self.observation else None
+
+    def set_provenance(self, record: dict[str, Any]) -> None:
+        """Mark the answer as AI-generated and link its provenance record (ids only)."""
+        if self.observation is not None:
+            self.observation.update(
+                metadata={
+                    "ai_generated": True,
+                    "provenance_id": record.get("id"),
+                    "provenance_signed": record.get("signature") is not None,
+                    "provenance_kid": record.get("kid"),
+                }
+            )
+
     def set_error(self, message: str) -> None:
         if self.observation is not None:
             self.observation.update(level="ERROR", status_message=message)

@@ -38,6 +38,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "a2a-sdk", extra = ["http-server"] },
+    { name = "cryptography" },
     { name = "fastmcp" },
     { name = "langchain" },
     { name = "langchain-core" },
@@ -59,6 +60,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "a2a-sdk", extras = ["http-server"], specifier = ">=1.4.1" },
+    { name = "cryptography", specifier = ">=51.0.1" },
     { name = "fastmcp", specifier = ">=4.2.8" },
     { name = "langchain", specifier = ">=1.6.0" },
     { name = "langchain-core", specifier = ">=1.9.4" },

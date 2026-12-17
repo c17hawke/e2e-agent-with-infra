@@ -19,6 +19,7 @@ from agent_service.config import get_memory_settings
 from agent_service.context import AgentContext, InvalidIdentityError
 from agent_service.guardrails import REFUSAL, guardrail_block_reason
 from agent_service.llm import message_text
+from agent_service.provenance import ProvenanceSigner
 from agent_service.tracing import trace_run
 
 logger = logging.getLogger(__name__)
@@ -66,15 +67,25 @@ class OrchestratorExecutor(AgentExecutor):
 
     ``agent`` may be set after construction (``executor.agent = ...``): the server builds it in
     its lifespan, once the checkpointer is open.
+
+    The answer artifact's metadata carries ``{"provenance": <record>, "ai_generated": True}``
+    (see ``provenance.py``), signed by ``signer`` (default: ``ProvenanceSigner.from_env()``).
     """
 
-    def __init__(self, agent=None, trace=trace_run, defaults: tuple[str, str] | None = None):
+    def __init__(
+        self,
+        agent=None,
+        trace=trace_run,
+        defaults: tuple[str, str] | None = None,
+        signer: ProvenanceSigner | None = None,
+    ):
         self.agent = agent
         self._trace = trace  # injectable: tests pass a fake to check what is traced
         if defaults is None:
             s = get_memory_settings()
             defaults = (s.default_tenant_id, s.default_user_id)
         self._defaults = defaults
+        self._signer = signer if signer is not None else ProvenanceSigner.from_env()
 
     async def execute(self, context: RequestContext, event_queue: EventQueue) -> None:
         task = context.current_task or new_task_from_user_message(context.message)
@@ -153,11 +164,26 @@ class OrchestratorExecutor(AgentExecutor):
                 await status(TaskState.TASK_STATE_FAILED, "The agent failed to answer. Try again.")
                 return
             run.set_output(final)
+            answer = final or "(no answer)"
+            event = new_text_artifact_update_event(name="answer", text=answer, **ids)
+            record = self._provenance(answer, task.context_id, run)
+            if record is not None:
+                # A protobuf Struct: None becomes JSON null, numbers become floats.
+                event.artifact.metadata.update({"provenance": record, "ai_generated": True})
+                run.set_provenance(record)
 
-        await event_queue.enqueue_event(
-            new_text_artifact_update_event(name="answer", text=final or "(no answer)", **ids)
-        )
+        await event_queue.enqueue_event(event)
         await status(TaskState.TASK_STATE_COMPLETED, "Done")
+
+    def _provenance(self, answer: str, context_id: str, run) -> dict | None:
+        """The provenance record for ``answer``; None (answer sent without it) if it fails."""
+        try:
+            return self._signer.record(
+                answer, context_id=context_id, trace_id=getattr(run, "trace_id", None)
+            )
+        except Exception:
+            logger.warning("Could not build the provenance record", exc_info=True)
+            return None
 
     async def cancel(self, context: RequestContext, event_queue: EventQueue) -> None:
         await event_queue.enqueue_event(

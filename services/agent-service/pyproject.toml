@@ -5,6 +5,7 @@ description = "Orchestrator agent served over A2A; its tools come from MCP serve
 requires-python = ">=3.13"
 dependencies = [
     "a2a-sdk[http-server]>=1.4.1",
+    "cryptography>=51.0.1",
     "fastmcp>=4.2.8",
     "langchain>=1.6.0",
     "langchain-core>=1.9.4",
@@ -20,6 +21,7 @@ dependencies = [
 agent-service = "agent_service.a2a.server:main"
 chat = "agent_service.cli:main"
 seed-prompts = "agent_service.seed_prompts:main"
+provenance-keygen = "agent_service.provenance:main"
 
 [build-system]
 requires = ["uv_build>=0.9.25,<0.10.0"]
