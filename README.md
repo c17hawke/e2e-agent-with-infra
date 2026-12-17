@@ -6,13 +6,14 @@ A multi-service agent system built with **LangGraph 1.x**, **LangChain 1.x**, **
 |---|---|
 | [`services/demo-frontend`](services/demo-frontend) | Streamlit demo UI with pre-canned inputs everywhere: chat (streaming, identities, conversations), memory admin, raw MCP tools, scripted scenarios, health and the agent card. |
 | [`services/auth-proxy`](services/auth-proxy) | The public chat entry point in production. It verifies a Bearer JWT (an IdP's JWKS, or HS256 in dev with `mint-token`), sets the identity headers from its claims, strips client copies, and relays to the backend, SSE included. |
-| [`services/backend`](services/backend) | FastAPI chat API (`/chat`, `/chat/stream` SSE). Reads `X-Tenant-Id` / `X-User-Id` (only from the auth proxy when `TRUSTED_PROXY_SECRET` is set) and talks to the agent over A2A, through the gateway. |
+| [`services/backend`](services/backend) | FastAPI chat API (`/chat`, `/chat/stream` SSE, `/export` to Markdown / PDF / DOCX). Answers are marked AI-generated with a signed provenance record. Reads `X-Tenant-Id` / `X-User-Id` (only from the auth proxy when `TRUSTED_PROXY_SECRET` is set) and talks to the agent over A2A, through the gateway. |
 | [`services/agent-service`](services/agent-service) | Orchestrator, RAG graph and web agent, served over **A2A**. Traced in Langfuse; prompts managed in Langfuse. Conversations are checkpointed in its own Redis (`agent-redis`). |
 | [`services/knowledge-mcp`](services/knowledge-mcp) | FastMCP server over pgvector (`text-embedding-3-small` via the gateway), plus the ingest job and the fictional *Nimbus Robotics* corpus. |
 | [`services/memory-mcp`](services/memory-mcp) | FastMCP server for per-user long-term agent memory (LangGraph store on pgvector, embeddings via the gateway). |
 | [`services/web-search-mcp`](services/web-search-mcp) | FastMCP server over Tavily web search. |
 | [`services/pgvector`](services/pgvector) | Postgres 17 with the `vector` extension (databases `vectordb` and `memorydb`). |
-| [`infra/litellm`](infra/litellm) | LiteLLM gateway: all chat and embedding models (Groq, OpenAI), the MCP servers and the A2A agent, with keys, retries, spend and guardrails (PII, secrets, prompt injection, MCP arguments and results, output checks). Per-service keys: `mint_keys.py`, checked with `check_keys.py`. |
+| [`infra/litellm`](infra/litellm) | LiteLLM gateway: all chat and embedding models (Groq, OpenAI), the MCP servers and the A2A agent, with keys, retries, spend and guardrails (PII, secrets, prompt injection, invisible Unicode, MCP arguments and results, moderation, output checks, prompt canary). Per-service keys: `mint_keys.py`, checked with `check_keys.py`. |
+| [`infra/presidio`](infra/presidio) | Presidio analyzer and anonymizer (PII detection for the gateway guardrails; internal only). |
 | [`infra/langfuse`](infra/langfuse) | Langfuse v4 (org *Demo-org*, project *Project-One*): tracing and prompt management, on ClickHouse and SeaweedFS (S3). |
 | [`infra/platform`](infra/platform) | Postgres (Langfuse + LiteLLM databases) and Redis. |
 | [`infra/sonarqube`](infra/sonarqube) | Optional local SonarQube (Community Build, :9000) for code quality and coverage of the Python services; its own compose project, run with [`scripts/sonar-scan.sh`](scripts/sonar-scan.sh) (see [setup step 8](docs/setup.md#8-code-quality-with-sonarqube-optional-local-only)). |
@@ -30,6 +31,7 @@ flowchart LR
     G -- MCP --> M[memory-mcp] --> P
     A --> R[(agent-redis)]
     G --> L[Groq / OpenAI]
+    G --> PR[Presidio]
     A -. traces, prompts .-> LF[Langfuse]
     G -. traces, cost .-> LF
 ```

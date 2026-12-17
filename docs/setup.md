@@ -54,6 +54,8 @@ Fill in every `<...>` placeholder. Generate secrets with `openssl rand -hex 32`.
 | `TRUSTED_PROXY_SECRET` | `.env` | no (yes in prod) | backend, auth-proxy | Shared secret (`openssl rand -hex 32`). Set: the backend accepts identity headers only from the auth proxy and answers 401 to everything else. Leave unset in dev so demo-frontend can call the backend directly |
 | `AUTH_JWT_SECRET` or `AUTH_JWKS_URL` | `.env` | no (one of them for the proxy) | auth-proxy | How tokens are verified: an HS256 shared secret (dev, `openssl rand -hex 32`) or an identity provider's JWKS URL (production). Without either, the proxy answers 503 |
 | `AUTH_JWT_AUDIENCE`, `AUTH_JWT_ISSUER`, `AUTH_TENANT_CLAIM`, `AUTH_USER_CLAIM`, `AUTH_DEFAULT_TENANT`, `AUTH_PROXY_PORT` | `.env` | no | auth-proxy | Checked `aud` / `iss`; claim names for tenant (default `tenant_id`) and user (default `sub`); tenant for tokens without the claim; dev host port (default 8090) |
+| `PROMPT_CANARY` | `.env` | no (yes in prod) | litellm, agent-service | Random marker added to every system prompt; the `canary-leak` guardrail blocks any output that contains it. Generate: `openssl rand -hex 16`. Empty = off |
+| `PROVENANCE_SIGNING_KEY`, `PROVENANCE_PUBLIC_KEY`, `PROVENANCE_KEY_ID` | `.env` | no (both keys yes in prod) | agent-service (signing key, key id), backend (public key) | Ed25519 key pair for signed provenance. Generate with `cd services/agent-service && uv run provenance-keygen`, then paste the printed values into `.env` yourself. Unset = answers are `unsigned`, exports show `no_key` |
 | `PGVECTOR_USER`, `PGVECTOR_PASSWORD` | `.env` | no (password yes in prod) | pgvector, knowledge-mcp, ingest, memory-mcp | pgvector credentials (default `postgres` / `postgres`). Applied only when the volume is created; see [step 9](#9-production-overlay) to change them later |
 | `PLATFORM_POSTGRES_PASSWORD` | `infra/platform/.env` | yes | platform-postgres, langfuse, litellm | Password of the platform Postgres (databases `langfuse` and `litellm`) |
 | `REDIS_AUTH` | `infra/platform/.env` | yes | redis, langfuse, litellm | Redis password |
@@ -69,6 +71,7 @@ Fill in every `<...>` placeholder. Generate secrets with `openssl rand -hex 32`.
 | `LITELLM_SALT_KEY` | `infra/litellm/.env` | yes | litellm | Encrypts credentials stored in the LiteLLM DB. **Never change it** after first start. |
 | `AGENT_LITELLM_API_KEY`, `KNOWLEDGE_LITELLM_API_KEY`, `MEMORY_LITELLM_API_KEY`, `BACKEND_LITELLM_API_KEY`, `FRONTEND_LITELLM_API_KEY` | `infra/litellm/.env` | no (yes in prod, except the frontend key) | agent-service, knowledge-mcp, memory-mcp, backend, demo-frontend | Per-service virtual keys, created by `infra/litellm/mint_keys.py` (see [step 6](#6-per-service-litellm-keys-optional)). Default in dev: the master key. |
 | `LITELLM_IMAGE_TAG`, `LITELLM_PORT` | `infra/litellm/.env` | no | compose | Image pin (default `v1.113.2`) and host port (default 4000) |
+| `PRESIDIO_IMAGE_TAG` | `infra/litellm/.env` | no | compose | Image tag of `presidio-analyzer` / `presidio-anonymizer` (default `2.2.362`) |
 
 The root `docker-compose.yml` hands each `include` only the `.env` files it needs, for interpolation: platform reads `infra/platform/.env`; langfuse adds `infra/langfuse/.env`; litellm adds `infra/litellm/.env`; our services (`services/compose.yml`) read the langfuse and litellm files. The root `.env` is always read and wins if the same name is set twice.
 
@@ -94,12 +97,13 @@ The root `docker-compose.yml` only includes other compose files:
 |---|---|
 | `infra/platform/compose.yml` | `platform-postgres` (Postgres 17, databases `langfuse` + `litellm`), `redis` |
 | `infra/langfuse/compose.yml` | `langfuse-web`, `langfuse-worker`, `clickhouse`, `seaweedfs` and the one-shot `seaweedfs-init`, which creates the `langfuse` bucket |
-| `infra/litellm/compose.yml` | `litellm`, configured by `infra/litellm/config.yaml` |
+| `infra/presidio/compose.yml` | `presidio-analyzer`, `presidio-anonymizer` (PII detection for the guardrails; internal only, about 1.5 GB RAM; LiteLLM waits for them) |
+| `infra/litellm/compose.yml` | `litellm`, configured by `infra/litellm/config.yaml`; mounts `infra/litellm/custom_guardrails` |
 | `services/compose.yml` | our services: `pgvector`, `knowledge-mcp`, `memory-mcp`, `web-search-mcp`, `agent-redis` (Redis 8 for conversation checkpoints), `agent-service`, `backend`, `demo-frontend` (Streamlit UI), and the one-shot `ingest` / `seed-prompts` (profile `tools`) |
 
 **Startup order** follows healthchecks:
 1. The datastores.
-2. Langfuse, which runs its Postgres and ClickHouse migrations on first start, and LiteLLM.
+2. Presidio, Langfuse, which runs its Postgres and ClickHouse migrations on first start, and LiteLLM.
 3. The MCP servers.
 4. agent-service.
 5. backend.
@@ -110,7 +114,7 @@ Data persists in named volumes: `pgdata`, `agent-redis-data`, `platform-pgdata`,
 | Service | URL |
 |---|---|
 | demo-frontend | http://localhost:8501: the Streamlit demo UI (chat, memory, tools, scenarios, system) |
-| backend | http://localhost:8080 (`/chat`, `/chat/stream`, `/health`, `/docs`) |
+| backend | http://localhost:8080 (`/chat`, `/chat/stream`, `/export`, `/health`, `/docs`) |
 | Langfuse | http://localhost:3000. Log in with `LANGFUSE_INIT_USER_EMAIL` / `_PASSWORD`. |
 | LiteLLM | http://localhost:4000 (OpenAI-compatible API, `/mcp/<server>`, `/a2a/<agent>`; admin UI at `/ui`, user `admin`, password = master key) |
 | SeaweedFS S3 | http://localhost:8333. The browser uses it for Langfuse media uploads. |
@@ -267,6 +271,34 @@ curl -s -X POST localhost:8080/chat -H 'content-type: application/json' \
 # {"detail":"Sorry, I can't help with that request.","code":"policy_blocked"}
 ```
 
+Beyond the content filter, the gateway also runs:
+- **Presidio** (`input-pii-highrisk`): blocks US SSN, passport, bank number, medical licence, NHS number and crypto addresses in input; masks IP addresses. `pii-ner-logs` masks names and places in logs only.
+- **OpenAI moderation** (`content-safety-input` / `-output`, uses the gateway's `OPENAI_API_KEY`): harmful content in and out.
+- **Custom guardrails**: `invisible-unicode` strips zero-width, bidi and tag characters; `canary-leak` blocks output that contains `PROMPT_CANARY`.
+
+Inspect and test them on the gateway (master key):
+
+```bash
+curl -s localhost:4000/guardrails/list -H "Authorization: Bearer $LITELLM_MASTER_KEY"   # 11 guardrails
+curl -s -X POST localhost:4000/guardrails/apply_guardrail -H "Authorization: Bearer $LITELLM_MASTER_KEY" \
+  -H 'content-type: application/json' \
+  -d '{"guardrail_name":"input-pii-highrisk","text":"My SSN is 536-90-4399","language":"en"}'
+curl -s -X POST localhost:8080/chat -H 'content-type: application/json' \
+  -d '{"message":"My social security number is 536-90-4399"}'   # 422 policy_blocked
+```
+
+Clients of the gateway see HTTP 400 with `Content blocked: ...`, `Blocked entity detected: <ENTITY> by Guardrail: <name>. ...` or `Violated OpenAI moderation policy`.
+
+**AI provenance.** Every answer carries `ai_generated: true` and a signed `provenance` record (response header `X-AI-Generated: true`). Export an answer and check the signature:
+
+```bash
+curl -s -X POST localhost:8080/export -H 'content-type: application/json' \
+  -d '{"answer":"<answer text>","provenance":<record from /chat>,"format":"pdf"}' -o answer.pdf
+# the same call with an edited answer -> 400 {"detail":"Provenance check failed","code":"provenance_invalid"}
+```
+
+The demo frontend shows an AI badge under each answer and an Export menu (Markdown, PDF, DOCX).
+
 After editing the rules, run `docker compose restart litellm`.
 
 ## 8. Code quality with SonarQube (optional, local only)
@@ -313,6 +345,7 @@ What changes:
   - `AGENT_`, `KNOWLEDGE_`, `MEMORY_` and `BACKEND_LITELLM_API_KEY`, minted in [step 6](#6-per-service-litellm-keys-optional). There is no master-key fallback.
   - `TRUSTED_PROXY_SECRET`.
   - `PGVECTOR_PASSWORD`.
+  - `PROVENANCE_SIGNING_KEY`, `PROVENANCE_PUBLIC_KEY` and `PROMPT_CANARY` (see step 1).
 - **Identity** comes only from tokens. Set `AUTH_JWKS_URL` (plus `AUTH_JWT_ISSUER` / `AUTH_JWT_AUDIENCE`) to your identity provider. Map its claims with `AUTH_TENANT_CLAIM` / `AUTH_USER_CLAIM`, or use `AUTH_DEFAULT_TENANT` for a single-tenant setup. The HS256 `AUTH_JWT_SECRET` and `mint-token` are for dev.
 - **demo-frontend is not started** (profile `demo`). It has no login and its key can read any user's memories.
 - LiteLLM (4000), Langfuse (3000) and SeaweedFS (8333) keep their ports. Put them on a private network or behind your own ingress.
@@ -344,6 +377,10 @@ Edit `infra/litellm/config.yaml` and restart the gateway (`docker compose restar
 | `/chat` returns 502 | agent-service is down, or the agent run failed. Check `docker compose logs agent-service litellm`; a 401 from Groq or OpenAI means a wrong provider key in the root `.env`. |
 | `/chat` returns 422 with `code: policy_blocked` | A guardrail declined the request (step 7). The rule is in `docker compose logs agent-service` (`Run blocked by guardrail: ...`). |
 | A normal question is declined (false positive) | Find the rule in the agent-service log, then remove or narrow that pattern or category in `infra/litellm/config.yaml` (`guardrails:`) and `docker compose restart litellm`. |
+| `/chat` fails for every request and `presidio-analyzer` is unhealthy or restarting | The Presidio guardrails fail closed. Check `docker compose ps` and `docker compose logs presidio-analyzer`; it needs about 1.5 GB RAM and up to a minute to load its model. |
+| Chat or embeddings fail with an OpenAI moderation error | `content-safety-*` calls OpenAI with the gateway's `OPENAI_API_KEY`; a wrong key or a rate limit fails the request. |
+| `Blocked entity detected: <ENTITY>` / `Violated OpenAI moderation policy` in logs | A Presidio or moderation guardrail declined the input (the client still gets 422 `policy_blocked`). Tune `pii_entities_config` or thresholds in `infra/litellm/config.yaml`. |
+| Export returns 400 `provenance_invalid` | The answer text or the record was changed, or `PROVENANCE_PUBLIC_KEY` does not match the signing key. Status `unsigned` / `no_key` means a key is missing. |
 | `/chat` returns 504 | The agent took longer than `AGENT_TIMEOUT_SECONDS` (default 120). |
 | HTTP 429 from Groq | Free-tier rate limit. LiteLLM retries twice and falls back from `worker-llm` to `orchestrator-llm`; otherwise wait a minute. |
 | 401 from LiteLLM | The service's LiteLLM key is wrong or lacks access to the model, MCP server or agent. Run `check_keys.py` (step 6). |
