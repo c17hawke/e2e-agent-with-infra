@@ -101,7 +101,7 @@ Goal: no raw PII stored in Langfuse. An OpenTelemetry Collector sits between bot
 - [ ] Send agent-service spans to the collector through a new `LANGFUSE_OTEL_ENDPOINT` (custom span exporter in `tracing.py`; unset means straight to Langfuse) and keep prompt REST calls (`PromptProvider`, `seed-prompts`) on `LANGFUSE_BASE_URL`; injectable, no-op without keys, offline test
 - [ ] Env and docs: `OTEL_COLLECTOR_IMAGE_TAG` and `LANGFUSE_OTEL_ENDPOINT` in `.env.example`; specs (env table, PII handling), risk (PII-in-traces reduced, regex-only gap), setup; `update-hld`
 - [ ] Verify: a chat with an email and a card number shows `****` in both the LiteLLM generation and the `nimbus-assistant` trace; sessions and prompt links still work; `seed-prompts` still succeeds; with the collector stopped, chat requests still succeed
-- [ ] Phase 2: NER-based masking (Presidio) for names and addresses (Langfuse server-side masking or SDK `mask=`)
+- [ ] Phase 2: NER-based masking (Presidio) for names and addresses (Langfuse server-side masking or SDK `mask=`). LiteLLM side done via the `pii-ner-logs` guardrail (M11; Langfuse effect unverified); agent-service spans still open
 
 ### M9: Cost and latency
 Goal: don't pay twice for the same answer.
@@ -115,13 +115,20 @@ Goal: run beyond a single dev machine.
 - [ ] LiteLLM: 2+ replicas behind a load balancer (state is already in Postgres and Redis)
 - [ ] Langfuse: Helm chart or managed ClickHouse + S3, with backups
 - [ ] Backups for pgvector (`vectordb`, `memorydb`) and `agent-redis`
-- [ ] Image-tag upgrade checklist (LiteLLM `mcp_servers` / `agents` schema, Langfuse v4 API)
+- [ ] Image-tag upgrade checklist (LiteLLM `mcp_servers` / `agents` schema, Langfuse v4 API; re-run `infra/litellm/custom_guardrails` tests against the new LiteLLM version; bump `PRESIDIO_IMAGE_TAG` deliberately)
 
 ### M11: Guardrails and policies via the LiteLLM gateway *(partial)*
-Goal: every call that passes through the gateway is checked and limited centrally, so services need no guardrail code of their own. M8 keeps PII out of traces; this milestone keeps it away from the LLM provider and stops unsafe input and output. Built on LiteLLM's built-in content filter (checked against the pinned v1.113.2); per-key guardrails are Enterprise-only, so guardrails are global (`default_on`).
-- [x] `guardrails:` section in `infra/litellm/config.yaml` (four `default_on` content-filter guardrails); documented in specs 7.9
+Goal: every call that passes through the gateway is checked and limited centrally, so services need no guardrail code of their own. M8 keeps PII out of traces; this milestone keeps it away from the LLM provider and stops unsafe input and output. Built on LiteLLM's built-in content filter, Presidio, OpenAI moderation and our own custom guardrails (checked against the pinned v1.113.2); per-key guardrails are Enterprise-only, so guardrails are global (`default_on`).
+- [x] `guardrails:` section in `infra/litellm/config.yaml` (four `default_on` content-filter guardrails at first, now 11 with Presidio, moderation and custom ones); documented in specs 7.9
 - [x] PII before the provider: card numbers, IBANs, passports and API keys blocked, emails and phones masked (`input-pii-secrets`, `pre_call`)
-- [ ] Phase 2: NER masking for names and addresses (Presidio, shared with M8 phase 2)
+- [x] Phase 2 Presidio (`infra/presidio`): high-risk entities (SSN, passport, bank number, medical license, NHS, crypto) blocked before the provider (`input-pii-highrisk`), IP masked; names and locations masked in logs only (`pii-ner-logs`, by design: the KB needs names)
+- [x] OpenAI moderation on input and output (`content-safety-input` / `content-safety-output`, `omni-moderation-latest`)
+- [x] Custom guardrails project `infra/litellm/custom_guardrails` (`invisible-unicode`, `canary-leak`) with 30 tests
+- [x] agent-service recognises Presidio and moderation blocks (`BLOCK_MARKERS`) as policy blocks
+- [ ] Verify `pii-ner-logs` masks names in Langfuse with `LITELLM_OTEL_V2` (the exporter may read the pre-mask payload)
+- [ ] Verify the Presidio thresholds (bank number, passport 0.4) on a running analyzer
+- [x] Guardrail blocks on the A2A hop (backend -> agent, or the answer on its way back) become the generic refusal (backend `guardrail_block_text`, 422 `policy_blocked`) instead of a 502 that carried the reason
+- [ ] Verify that end to end on the running stack (SSN and a moderation-flagged message through `/chat`)
 - [x] Prompt-injection and jailbreak check on user input (`input-prompt-injection`, `pre_call`)
 - [x] Indirect prompt injection: `mcp-result-injection` (`post_mcp_call`) on web, KB and memory results; agent-service withholds blocked results instead of failing the run
 - [x] Output checks (`output-safety`, `post_call`): harmful categories and leaked secrets
@@ -131,7 +138,7 @@ Goal: every call that passes through the gateway is checked and limited centrall
 - [x] Guardrail results in Langfuse: agent trace WARNING `guardrail_blocked: <rule>`
 - [ ] Check that LiteLLM's own spans show `guardrail_information` (masked entities) in Langfuse
 - [x] Demo-frontend Guardrails prompts and scenario
-- [ ] Red-team question set in the M10 evals
+- [ ] Red-team question set in the M10 evals, including moderation, Presidio and canary cases
 - [ ] Rebuild agent-service, backend and demo-frontend images and run the Guardrails scenario end to end
 - [x] Docs: specs, risk, setup (steps 6 and 7, troubleshooting), CLAUDE.md
 - [x] `mcp-args-secrets` (`pre_mcp_call`): cards, IBANs and API keys blocked in MCP tool arguments (added in M6; verified live on `save_memory`)
@@ -144,3 +151,19 @@ Goal: static analysis, security hotspots and test coverage for every Python serv
 - [x] `scripts/sonar-scan.sh`: tests + coverage, Ruff JSON with relative paths, then the scanner, per service
 - [x] Docs: setup step 8 and troubleshooting, specs, HLD, CLAUDE.md
 - [ ] Triage the first report: fix or accept the issues and hotspots, then set a quality gate (for example no new bugs or vulnerabilities, coverage on new code)
+
+### M13: AI content provenance and watermarking *(partial)*
+Goal: every answer and exported document is marked as AI-generated: a visible disclosure, an Ed25519-signed provenance record and format-native metadata. No statistical watermark, because the model is hosted and that needs logits. Aligned with EU AI Act Art. 50, the EU Code of Practice on marking AI content and NIST AI 100-4.
+- [x] Signed provenance record on every answer (agent-service `provenance.py`, artifact metadata)
+- [x] Backend `ai_generated` / `provenance` fields and `X-AI-Generated` header
+- [x] `POST /export` (md, pdf, docx) with provenance verification and embedded metadata
+- [x] Auth-proxy forwards `/export`
+- [x] Demo-frontend AI badge and export popover
+- [x] Prod overlay requires `PROVENANCE_SIGNING_KEY`, `PROVENANCE_PUBLIC_KEY`, `PROMPT_CANARY`
+- [ ] Generate keys and verify end to end that the LiteLLM A2A gateway passes artifact metadata through
+- [ ] Key rotation (multiple kids / public key set)
+- [ ] C2PA Content Credentials for PDF exports (`c2pa-python`, cert on the C2PA trust list, key in KMS)
+- [ ] C2PA for DOCX and Markdown when the SDK supports them
+- [ ] Statistical text watermark (SynthID) only if models are self-hosted
+- [ ] Legal review: provider vs deployer under EU AI Act Art. 50
+- [ ] PDF Unicode font (core fonts replace non-cp1252 chars with `?`)
