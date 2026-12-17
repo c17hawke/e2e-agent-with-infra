@@ -1,0 +1,28 @@
+# Microsoft Presidio: PII detection (analyzer, spaCy NER + pattern recognizers) and masking
+# (anonymizer), used by LiteLLM's `presidio` guardrails (infra/litellm/config.yaml). Included by
+# the root docker-compose.yml. Stateless, internal only: no host ports; LiteLLM reaches them at
+# http://presidio-analyzer:3000 and http://presidio-anonymizer:3000 (both images listen on $PORT,
+# default 3000, and ship curl for the /health check).
+
+services:
+  presidio-analyzer:
+    image: mcr.microsoft.com/presidio-analyzer:${PRESIDIO_IMAGE_TAG:-2.2.362}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:3000/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s   # loads the spaCy model on start
+    mem_limit: 1536m      # spaCy en_core_web_lg sits around 1 GB resident
+    restart: unless-stopped
+
+  presidio-anonymizer:
+    image: mcr.microsoft.com/presidio-anonymizer:${PRESIDIO_IMAGE_TAG:-2.2.362}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:3000/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    mem_limit: 512m
+    restart: unless-stopped

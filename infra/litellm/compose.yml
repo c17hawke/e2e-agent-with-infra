@@ -1,7 +1,8 @@
 # LiteLLM AI gateway on http://localhost:4000 (API + admin UI at /ui). Included by the root
 # docker-compose.yml. It serves every chat / embedding model, the MCP servers (/mcp/<server>)
 # and our A2A agent (/a2a/nimbus-assistant); see config.yaml. State: platform-postgres (db
-# "litellm": keys, spend) and redis (router state). Each call is logged to Langfuse.
+# "litellm": keys, spend) and redis (router state). Each call is logged to Langfuse. Guardrails
+# use Presidio (infra/presidio/compose.yml) and our custom guardrails (custom_guardrails/).
 
 services:
   litellm:
@@ -9,6 +10,9 @@ services:
     command: ["--config", "/app/config.yaml", "--port", "4000"]
     volumes:
       - ./config.yaml:/app/config.yaml:ro
+      # Custom guardrails (custom_guardrails/, its own uv project with tests). LiteLLM resolves
+      # `guardrail: nimbus_guardrails.<module>.<Class>` to a file next to config.yaml.
+      - ./custom_guardrails/src/nimbus_guardrails:/app/nimbus_guardrails:ro
     environment:
       LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:?set LITELLM_MASTER_KEY (sk-...) in .env}
       LITELLM_SALT_KEY: ${LITELLM_SALT_KEY:?set LITELLM_SALT_KEY in .env (never change it later)}
@@ -29,12 +33,21 @@ services:
       LITELLM_OTEL_V2: "true"
       LITELLM_OTEL_LANGFUSE_SPAN_SCOPE: llm_only
       OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT: span_only
+      # Guardrails: Presidio (PII NER) and the system-prompt canary (canary-leak guardrail; empty
+      # = check off). OPENAI_API_KEY above also serves the openai_moderation guardrails.
+      PRESIDIO_ANALYZER_API_BASE: http://presidio-analyzer:3000
+      PRESIDIO_ANONYMIZER_API_BASE: http://presidio-anonymizer:3000
+      PROMPT_CANARY: ${PROMPT_CANARY:-}
     ports:
       - "${LITELLM_PORT:-4000}:4000"
     depends_on:
       platform-postgres:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      presidio-analyzer:
+        condition: service_healthy
+      presidio-anonymizer:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:4000/health/readiness')"]

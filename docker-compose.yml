@@ -15,6 +15,8 @@ include:
     env_file: [infra/platform/.env]
   - path: infra/langfuse/compose.yml   # langfuse-web :3000, langfuse-worker, clickhouse, seaweedfs :8333
     env_file: [infra/platform/.env, infra/langfuse/.env]
+  - path: infra/presidio/compose.yml   # presidio-analyzer, presidio-anonymizer (PII NER for guardrails)
+    env_file: [infra/litellm/.env]
   - path: infra/litellm/compose.yml    # litellm :4000
     env_file: [infra/platform/.env, infra/langfuse/.env, infra/litellm/.env]
   - path: services/compose.yml         # pgvector, knowledge-mcp, web-search-mcp, agent-service, backend

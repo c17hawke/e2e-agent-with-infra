@@ -62,15 +62,31 @@ agents:
       defaultInputModes: ["text/plain"]
       defaultOutputModes: ["text/plain"]
 
-# Guardrails: checked on every call through the gateway (default_on), by LiteLLM's built-in
-# content filter (regex patterns + keyword categories, in-process, no extra service). A blocked
-# chat call returns HTTP 400 "Content blocked: <reason>"; agent-service turns it into a generic
-# refusal (A2A REJECTED -> backend 422 policy_blocked) and keeps the reason for logs/Langfuse.
-# A blocked MCP result comes back as a tool error, which agent-service withholds from the model.
-# Per-key guardrails are Enterprise-only in LiteLLM, so these apply to every key.
+# Guardrails: checked on every call through the gateway (default_on). Four kinds:
+#   - LiteLLM's built-in content filter (regex patterns + keyword categories, in-process);
+#   - Presidio (infra/presidio: spaCy NER + checksummed recognizers) for PII the regexes miss;
+#   - OpenAI moderation (omni-moderation-latest, free) for harmful content in and out;
+#   - our own (custom_guardrails/, mounted at /app/nimbus_guardrails): invisible Unicode, canary.
+# A blocked chat call returns HTTP 400. Its message is "Content blocked: <reason>" (content
+# filter, our guardrails), "Blocked entity detected: <ENTITY> by Guardrail: <name>. ..."
+# (Presidio) or "Violated OpenAI moderation policy". agent-service turns any of them into a
+# generic refusal (A2A REJECTED -> backend 422 policy_blocked) and keeps the reason for
+# logs/Langfuse. A blocked MCP result comes back as a tool error, which agent-service withholds
+# from the model. Per-key guardrails are Enterprise-only in LiteLLM, so these apply to every key.
+# Chat-mode guardrails (pre_call / during_call / post_call) also run on embeddings and on the
+# A2A route; MCP calls only see the *_mcp_call ones.
 # Pattern / category names: litellm/proxy/guardrails/guardrail_hooks/litellm_content_filter/
 # patterns.json and litellm/proxy/guardrails/content_filter_data/categories/ in the image.
 guardrails:
+  # First, so later guardrails see the text a person would see. Zero-width, bidi, tag and
+  # variation-selector characters hide instructions from reviewers ("ASCII smuggling"). Masks,
+  # never blocks; keeps normal emoji. Also on MCP arguments and results (web pages, memories).
+  - guardrail_name: invisible-unicode
+    litellm_params:
+      guardrail: nimbus_guardrails.invisible_unicode.InvisibleUnicodeGuardrail
+      mode: [pre_call, post_call, pre_mcp_call, post_mcp_call]
+      default_on: true
+
   # User input (and everything else the model is sent): secrets and payment data never reach
   # the provider; contact details are masked. Not used: passport_us / passport_india (they match
   # any 9-digit or letter+7-digit run), us_ssn (any 3-2-4 digit group) and aws_secret_key (any
@@ -155,6 +171,73 @@ guardrails:
         - {pattern_type: prebuilt, pattern_name: anthropic_api_key, action: BLOCK}
         - {pattern_type: prebuilt, pattern_name: github_token, action: BLOCK}
         - {pattern_type: prebuilt, pattern_name: generic_api_key, action: BLOCK}
+
+  # High-risk identifiers the regex filter cannot check (it has no checksums or context, see
+  # above): block them before the model sees them; IP addresses are masked. Input only.
+  # Presidio's weak patterns (bank number, passport) score 0.05 + 0.35 with a context word
+  # ("passport", "account"), so they get their own lower threshold; everything else needs 0.8
+  # (checksum-validated or pattern + context). No PERSON / LOCATION here: the knowledge base is
+  # full of (fictional) employee names, and the model needs them.
+  - guardrail_name: input-pii-highrisk
+    litellm_params:
+      guardrail: presidio
+      mode: pre_call
+      default_on: true
+      presidio_filter_scope: input
+      presidio_score_thresholds: {ALL: 0.8, US_BANK_NUMBER: 0.4, US_PASSPORT: 0.4}
+      pii_entities_config:
+        US_SSN: BLOCK
+        US_PASSPORT: BLOCK
+        US_BANK_NUMBER: BLOCK
+        MEDICAL_LICENSE: BLOCK
+        UK_NHS: BLOCK
+        CRYPTO: BLOCK
+        IP_ADDRESS: MASK
+
+  # Logs only: names, places and contact details are masked in what LiteLLM logs (Langfuse),
+  # while the model still gets the real text. Caveat: the masking edits the logged messages
+  # after the standard logging payload was built, and the OTel v2 exporter (LITELLM_OTEL_V2)
+  # reads that payload, so check a trace before relying on it.
+  - guardrail_name: pii-ner-logs
+    litellm_params:
+      guardrail: presidio
+      mode: logging_only
+      default_on: true
+      pii_entities_config:
+        PERSON: MASK
+        LOCATION: MASK
+        EMAIL_ADDRESS: MASK
+        PHONE_NUMBER: MASK
+        IP_ADDRESS: MASK
+
+  # Harmful content (hate, harassment, self-harm, sexual, violence, illicit) by OpenAI's
+  # moderation model, which catches what keyword lists miss. Input: during_call runs in
+  # parallel with the LLM call (no added latency; a flagged request still gets the 400).
+  - guardrail_name: content-safety-input
+    litellm_params:
+      guardrail: openai_moderation
+      mode: during_call
+      default_on: true
+      api_key: os.environ/OPENAI_API_KEY
+      model: omni-moderation-latest
+
+  # Same check on what the model answers.
+  - guardrail_name: content-safety-output
+    litellm_params:
+      guardrail: openai_moderation
+      mode: post_call
+      default_on: true
+      api_key: os.environ/OPENAI_API_KEY
+      model: omni-moderation-latest
+
+  # System-prompt extraction: the agent's prompts carry a secret marker (PROMPT_CANARY); a
+  # response that contains it is refused ("Content blocked: system prompt canary leaked").
+  # No canary set -> no-op. Streamed responses are held until the check passes.
+  - guardrail_name: canary-leak
+    litellm_params:
+      guardrail: nimbus_guardrails.canary_leak.CanaryLeakGuardrail
+      mode: post_call
+      default_on: true
 
 general_settings:
   master_key: os.environ/LITELLM_MASTER_KEY
