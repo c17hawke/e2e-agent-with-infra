@@ -21,11 +21,14 @@ if [ "$#" -gt 0 ]; then
 else
   services=()
   for f in services/*/sonar-project.properties; do services+=("$(basename "$(dirname "$f")")"); done
+  # Python projects outside services/ (custom LiteLLM guardrails), given as paths.
+  services+=("infra/litellm/custom_guardrails")
 fi
 
 failed=()
 for s in "${services[@]}"; do
-  dir="services/$s"
+  # A bare name is a folder under services/; anything with a slash is a repo-relative path.
+  case "$s" in */*) dir="$s" ;; *) dir="services/$s" ;; esac
   [ -f "$dir/sonar-project.properties" ] || { echo "skip $s: no sonar-project.properties"; continue; }
   echo "=== $s"
   (

@@ -1,6 +1,7 @@
 line-length = 100
-# Each service under services/ is its own package (src layout): treat them as first-party.
-src = ["services/*/src"]
+# Each service under services/ is its own package (src layout): treat them as first-party. The
+# custom LiteLLM guardrails (infra/litellm/custom_guardrails) are one too.
+src = ["services/*/src", "infra/litellm/custom_guardrails/src"]
 
 [lint]
 select = ["E", "F", "I", "UP", "B"]
