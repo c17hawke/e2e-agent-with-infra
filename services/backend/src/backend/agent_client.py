@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import logging
 import os
 import sys
 import uuid
@@ -53,6 +54,39 @@ class AgentRejectedError(RuntimeError):
 
 
 REFUSAL = "Sorry, I can't help with that request."
+
+logger = logging.getLogger(__name__)
+
+# How LiteLLM's guardrails word a block (keep in step with agent-service guardrails.py). Chat-mode
+# guardrails also run on the gateway's A2A route, so a block can hit this hop directly: the
+# backend -> agent request (content filter, Presidio, moderation on the user message) or the
+# agent's answer on its way back. It must become the same generic refusal, never a 502 that
+# carries the reason.
+GUARDRAIL_MARKERS = (
+    "Content blocked:",  # litellm_content_filter and our custom guardrails
+    "Blocked entity detected",  # presidio BLOCK
+    "Violated OpenAI moderation policy",  # openai_moderation
+)
+
+
+def guardrail_block_text(exc: BaseException) -> str | None:
+    """The gateway's block message if ``exc`` (or its cause/context) is a guardrail block."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        texts = [str(current)]
+        response = getattr(current, "response", None)
+        if isinstance(response, httpx.Response):
+            try:
+                texts.append(response.text)
+            except httpx.ResponseNotRead:
+                pass
+        for text in texts:
+            if any(marker in text for marker in GUARDRAIL_MARKERS):
+                return text
+        current = current.__cause__ or current.__context__
+    return None
 
 
 @dataclass(frozen=True)
@@ -153,6 +187,11 @@ class AgentClient:
         except A2AClientTimeoutError as e:
             raise AgentTimeoutError("The agent service timed out.") from e
         except (A2AClientError, AgentCardResolutionError, httpx.HTTPError, OSError) as e:
+            blocked = guardrail_block_text(e)
+            if blocked is not None:
+                # The reason goes to the log only (CLAUDE.md: never show users why).
+                logger.warning("Gateway guardrail blocked the A2A call: %s", blocked[:500])
+                raise AgentRejectedError(REFUSAL) from e
             raise AgentUnavailableError(f"Agent service unavailable: {e}") from e
 
     async def ask(

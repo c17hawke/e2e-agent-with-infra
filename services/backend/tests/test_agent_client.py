@@ -203,3 +203,62 @@ def test_malformed_provenance_is_ignored():
     assert AgentEvent("answer", "x", {"provenance": {"id": "no hash"}}).provenance is None
     assert AgentEvent("answer", "x", {"provenance": "nope"}).provenance is None
     assert AgentEvent("answer", "x").provenance is None
+
+
+def _gateway_error_client(monkeypatch, exc: BaseException):
+    class FakeClient:
+        async def send_message(self, request, context=None):
+            raise exc
+            yield  # pragma: no cover
+
+    async def fake_create_client(url, **kwargs):
+        return FakeClient()
+
+    monkeypatch.setattr(agent_client, "create_client", fake_create_client)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Content blocked: us_ssn pattern detected",
+        "Blocked entity detected: US_SSN by Guardrail: input-pii-highrisk.",
+        "Violated OpenAI moderation policy",
+    ],
+)
+def test_gateway_guardrail_block_on_a2a_hop_is_a_generic_refusal(monkeypatch, caplog, message):
+    from a2a.client import A2AClientError
+
+    from backend.agent_client import REFUSAL, AgentRejectedError
+
+    _gateway_error_client(monkeypatch, A2AClientError(f"HTTP Error 400: {message}"))
+    with pytest.raises(AgentRejectedError) as info:
+        asyncio.run(AgentClient("http://gw").ask("q", "ctx"))
+    assert str(info.value) == REFUSAL  # the reason never reaches the client
+    assert message in caplog.text  # ... only the log
+
+
+def test_guardrail_block_found_in_wrapped_http_error(monkeypatch):
+    from backend.agent_client import AgentRejectedError
+
+    request = agent_client.httpx.Request("POST", "http://gw")
+    response = agent_client.httpx.Response(
+        400, request=request, text='{"error": {"message": "Violated OpenAI moderation policy"}}'
+    )
+    inner = agent_client.httpx.HTTPStatusError("400", request=request, response=response)
+    try:
+        raise RuntimeError("wrapped") from inner
+    except RuntimeError as outer:
+        wrapped = outer
+    _gateway_error_client(monkeypatch, agent_client.httpx.HTTPError("x"))
+    assert agent_client.guardrail_block_text(wrapped) is not None
+    with pytest.raises(AgentRejectedError):
+        _gateway_error_client(monkeypatch, inner)
+        asyncio.run(AgentClient("http://gw").ask("q", "ctx"))
+
+
+def test_other_gateway_errors_stay_unavailable(monkeypatch):
+    from a2a.client import A2AClientError
+
+    _gateway_error_client(monkeypatch, A2AClientError("HTTP Error 503: upstream down"))
+    with pytest.raises(AgentUnavailableError):
+        asyncio.run(AgentClient("http://gw").ask("q", "ctx"))
