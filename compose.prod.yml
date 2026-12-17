@@ -9,6 +9,8 @@
 # - Every service must have its own LiteLLM virtual key (no fallback to the master key). Mint
 #   them with infra/litellm/mint_keys.py (docs/setup.md step 6).
 # - pgvector needs a non-default password (PGVECTOR_PASSWORD).
+# - Answers must be signed (PROVENANCE_SIGNING_KEY / PROVENANCE_PUBLIC_KEY) and the system-prompt
+#   canary set (PROMPT_CANARY), so the canary-leak guardrail is active.
 # - demo-frontend is not started (profile "demo"). It has no login and its key can read every
 #   user's memories.
 # A missing required variable stops `docker compose` before anything starts. LiteLLM (:4000) and
@@ -21,8 +23,15 @@ x-required:
   knowledge-key: &knowledge-key ${KNOWLEDGE_LITELLM_API_KEY:?set KNOWLEDGE_LITELLM_API_KEY (mint_keys.py) in infra/litellm/.env}
   memory-key: &memory-key ${MEMORY_LITELLM_API_KEY:?set MEMORY_LITELLM_API_KEY (mint_keys.py) in infra/litellm/.env}
   proxy-secret: &proxy-secret ${TRUSTED_PROXY_SECRET:?set TRUSTED_PROXY_SECRET in .env}
+  signing-key: &signing-key ${PROVENANCE_SIGNING_KEY:?set PROVENANCE_SIGNING_KEY (uv run provenance-keygen) in .env}
+  public-key: &public-key ${PROVENANCE_PUBLIC_KEY:?set PROVENANCE_PUBLIC_KEY (uv run provenance-keygen) in .env}
+  canary: &canary ${PROMPT_CANARY:?set PROMPT_CANARY in .env (openssl rand -hex 16)}
 
 services:
+  litellm:
+    environment:
+      PROMPT_CANARY: *canary
+
   pgvector:
     ports: !reset []
     environment:
@@ -45,6 +54,8 @@ services:
     environment:
       LITELLM_API_KEY: *agent-key
       LANGFUSE_TRACING_ENVIRONMENT: ${LANGFUSE_TRACING_ENVIRONMENT:-production}
+      PROVENANCE_SIGNING_KEY: *signing-key
+      PROMPT_CANARY: *canary
 
   seed-prompts:
     environment:
@@ -55,6 +66,7 @@ services:
     environment:
       AGENT_SERVICE_API_KEY: *backend-key
       TRUSTED_PROXY_SECRET: *proxy-secret
+      PROVENANCE_PUBLIC_KEY: *public-key
 
   auth-proxy:
     # With neither AUTH_JWKS_URL nor AUTH_JWT_SECRET set, the proxy answers 503 (fail closed).

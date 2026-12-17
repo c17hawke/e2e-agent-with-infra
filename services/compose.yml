@@ -143,6 +143,12 @@ services:
       MEMORY_ENABLED: ${MEMORY_ENABLED:-true}
       DEFAULT_TENANT_ID: ${DEFAULT_TENANT_ID:-dev}
       DEFAULT_USER_ID: ${DEFAULT_USER_ID:-anonymous}
+      # Guardrails / provenance: the canary is added to every system prompt and blocked in model
+      # output by the gateway (canary-leak); answers carry an Ed25519-signed provenance record
+      # (unsigned when the key is unset).
+      PROMPT_CANARY: ${PROMPT_CANARY:-}
+      PROVENANCE_SIGNING_KEY: ${PROVENANCE_SIGNING_KEY:-}
+      PROVENANCE_KEY_ID: ${PROVENANCE_KEY_ID:-k1}
     ports:
       - "9999:9999"  # dev: agent card and A2A endpoint (direct, bypassing the gateway)
     depends_on:
@@ -187,6 +193,8 @@ services:
       # Set: identity headers count only with the auth proxy's X-Proxy-Secret (else 401).
       # Unset (dev default): the headers are trusted as sent, e.g. by demo-frontend.
       TRUSTED_PROXY_SECRET: ${TRUSTED_PROXY_SECRET:-}
+      # Verifies the agent's provenance signatures (chat responses, /export). Unset: "no_key".
+      PROVENANCE_PUBLIC_KEY: ${PROVENANCE_PUBLIC_KEY:-}
     ports:
       - "${BACKEND_PORT:-8080}:8000"  # host 8080: 8000 is often taken; dev only (not in prod)
     depends_on:
