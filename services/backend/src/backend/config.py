@@ -29,6 +29,9 @@ class Settings:
     # Shared with the auth proxy. Set: identity headers count only with a matching
     # X-Proxy-Secret, and requests without it get 401. Unset (dev): headers are trusted as is.
     trusted_proxy_secret: str | None = None
+    # Base64 of the agent's raw 32-byte Ed25519 public key, to verify signed provenance records
+    # (/export). Unset: signed records are exported with verification "no_key".
+    provenance_public_key: str | None = None
 
 
 def get_settings() -> Settings:
@@ -42,4 +45,5 @@ def get_settings() -> Settings:
         default_tenant_id=os.getenv("DEFAULT_TENANT_ID", "").strip() or "dev",
         default_user_id=os.getenv("DEFAULT_USER_ID", "").strip() or "anonymous",
         trusted_proxy_secret=os.getenv("TRUSTED_PROXY_SECRET", "").strip() or None,
+        provenance_public_key=os.getenv("PROVENANCE_PUBLIC_KEY", "").strip() or None,
     )

@@ -47,7 +47,7 @@ def test_no_api_key_sends_no_auth(monkeypatch):
     assert seen["rpc_auth"] is None and seen["card_kwargs"] is None
 
 
-def _task_client(monkeypatch, state, artifact_text="", status_text=""):
+def _task_client(monkeypatch, state, artifact_text="", status_text="", metadata=None):
     from a2a.helpers import new_text_artifact, new_text_message
     from a2a.types import Role, StreamResponse, Task, TaskStatus
 
@@ -56,7 +56,10 @@ def _task_client(monkeypatch, state, artifact_text="", status_text=""):
         status.message.CopyFrom(new_text_message(status_text, role=Role.ROLE_AGENT))
     task = Task(id="t1", context_id="ctx", status=status)
     if artifact_text:
-        task.artifacts.append(new_text_artifact(name="answer", text=artifact_text))
+        artifact = new_text_artifact(name="answer", text=artifact_text)
+        if metadata:
+            artifact.metadata.update(metadata)
+        task.artifacts.append(artifact)
 
     class FakeClient:
         async def send_message(self, request, context=None):
@@ -72,7 +75,9 @@ def test_single_final_task_is_answered(monkeypatch):
     from a2a.types import TaskState
 
     _task_client(monkeypatch, TaskState.TASK_STATE_COMPLETED, artifact_text="The CEO is Asha.")
-    assert asyncio.run(AgentClient("http://gw").ask("q", "ctx")) == "The CEO is Asha."
+    answer = asyncio.run(AgentClient("http://gw").ask("q", "ctx"))
+    assert answer.text == "The CEO is Asha."
+    assert answer.provenance is None  # an older agent sends no metadata
 
 
 def test_single_failed_task_raises(monkeypatch):
@@ -123,3 +128,78 @@ def test_streamed_rejection_raises_rejected_with_default_text(monkeypatch):
     with pytest.raises(AgentRejectedError) as info:
         asyncio.run(AgentClient("http://gw").ask("q", "ctx"))
     assert str(info.value) == REFUSAL
+
+
+# --- Provenance metadata on the answer artifact ----------------------------------------------
+
+
+def test_single_final_task_carries_provenance(monkeypatch, signer):
+    from a2a.types import TaskState
+
+    text = "The CEO is Asha."
+    record = signer.record(text)
+    _task_client(
+        monkeypatch,
+        TaskState.TASK_STATE_COMPLETED,
+        artifact_text=text,
+        metadata={"provenance": record, "ai_generated": True},
+    )
+    answer = asyncio.run(AgentClient("http://gw").ask("q", "ctx"))
+    assert answer.text == text
+    assert answer.provenance is not None
+    assert answer.provenance.id == record["id"]
+    assert answer.provenance.version == 1  # Struct numbers arrive as floats
+    assert answer.provenance.signature == record["signature"]
+
+
+def test_streamed_artifact_update_carries_metadata(monkeypatch, signer):
+    from a2a.helpers import new_text_artifact
+    from a2a.types import StreamResponse, TaskArtifactUpdateEvent
+
+    text = "Lukas Brandt."
+    record = signer.record(text, signed=False)
+
+    class FakeClient:
+        async def send_message(self, request, context=None):
+            artifact = new_text_artifact(name="answer", text=text)
+            artifact.metadata.update({"provenance": record, "ai_generated": True})
+            update = TaskArtifactUpdateEvent(task_id="t1", context_id="ctx", artifact=artifact)
+            yield StreamResponse(artifact_update=update)
+
+    async def fake_create_client(url, **kwargs):
+        return FakeClient()
+
+    monkeypatch.setattr(agent_client, "create_client", fake_create_client)
+
+    async def collect():
+        return [e async for e in AgentClient("http://gw").stream("q", "ctx")]
+
+    (event,) = asyncio.run(collect())
+    assert event.kind == "answer" and event.text == text
+    assert event.metadata["ai_generated"] is True
+    assert event.provenance.sha256 == record["sha256"]
+    assert event.provenance.signature is None
+
+
+def test_metadata_dict_accepts_struct_dict_and_empty():
+    from google.protobuf.struct_pb2 import Struct
+
+    from backend.agent_client import metadata_dict
+
+    struct = Struct()
+    struct.update({"ai_generated": True, "provenance": {"id": "x", "models": ["a"]}})
+    assert metadata_dict(struct) == {
+        "ai_generated": True,
+        "provenance": {"id": "x", "models": ["a"]},
+    }
+    assert metadata_dict({"a": 1}) == {"a": 1}
+    assert metadata_dict(Struct()) is None
+    assert metadata_dict(None) is None
+
+
+def test_malformed_provenance_is_ignored():
+    from backend.agent_client import AgentEvent
+
+    assert AgentEvent("answer", "x", {"provenance": {"id": "no hash"}}).provenance is None
+    assert AgentEvent("answer", "x", {"provenance": "nope"}).provenance is None
+    assert AgentEvent("answer", "x").provenance is None

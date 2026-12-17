@@ -12,7 +12,7 @@ import sys
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 import httpx
 from a2a.client import (
@@ -29,9 +29,12 @@ from a2a.helpers import (
     get_stream_response_text,
     new_text_message,
 )
-from a2a.types import Message, Role, SendMessageRequest, TaskState
+from a2a.types import Artifact, Message, Role, SendMessageRequest, TaskState
+from google.protobuf.json_format import MessageToDict
+from google.protobuf.message import Message as ProtoMessage
 
 from backend.identity import Identity
+from backend.provenance import Provenance, parse_provenance
 
 
 class AgentUnavailableError(RuntimeError):
@@ -56,6 +59,34 @@ REFUSAL = "Sorry, I can't help with that request."
 class AgentEvent:
     kind: Literal["status", "answer"]
     text: str
+    # The answer artifact's metadata as a plain dict (``provenance``, ``ai_generated``), or
+    # None when the agent sent none (an older agent service).
+    metadata: dict[str, Any] | None = None
+
+    @property
+    def provenance(self) -> Provenance | None:
+        return parse_provenance(self.metadata)
+
+
+@dataclass(frozen=True)
+class AgentAnswer:
+    text: str
+    provenance: Provenance | None = None
+
+
+def metadata_dict(metadata: Any) -> dict[str, Any] | None:
+    """A2A metadata (a protobuf ``Struct`` in a2a-sdk, or already a dict) as a plain dict."""
+    if metadata is None:
+        return None
+    if isinstance(metadata, ProtoMessage):
+        metadata = MessageToDict(metadata)
+    return dict(metadata) if isinstance(metadata, dict) and metadata else None
+
+
+def _artifact_metadata(artifacts: list[Artifact]) -> dict[str, Any] | None:
+    """Metadata of the answer artifact: the first one carrying provenance, else the first set."""
+    found = [m for m in (metadata_dict(a.metadata) for a in artifacts) if m]
+    return next((m for m in found if "provenance" in m), found[0] if found else None)
 
 
 def _build_message(text: str, context_id: str, identity: Identity | None = None) -> Message:
@@ -92,6 +123,7 @@ class AgentClient:
                 request = SendMessageRequest(message=_build_message(message, context_id, identity))
                 call = ClientCallContext(timeout=self._timeout)
                 answer = ""
+                metadata: dict[str, Any] | None = None
                 async for chunk in client.send_message(request, context=call):
                     if chunk.HasField("status_update"):
                         status = chunk.status_update.status
@@ -104,6 +136,7 @@ class AgentClient:
                             yield AgentEvent("status", text)
                     elif chunk.HasField("artifact_update"):
                         answer = get_stream_response_text(chunk)
+                        metadata = _artifact_metadata([chunk.artifact_update.artifact]) or metadata
                     elif chunk.HasField("task"):
                         # Non-streaming peers (or a gateway card without capabilities.streaming)
                         # answer with one final Task instead of incremental events.
@@ -115,17 +148,21 @@ class AgentClient:
                             raise AgentRejectedError(text or REFUSAL)
                         texts = [get_artifact_text(a) for a in task.artifacts]
                         answer = "\n".join(t for t in texts if t) or answer
-                yield AgentEvent("answer", answer)
+                        metadata = _artifact_metadata(list(task.artifacts)) or metadata
+                yield AgentEvent("answer", answer, metadata)
         except A2AClientTimeoutError as e:
             raise AgentTimeoutError("The agent service timed out.") from e
         except (A2AClientError, AgentCardResolutionError, httpx.HTTPError, OSError) as e:
             raise AgentUnavailableError(f"Agent service unavailable: {e}") from e
 
-    async def ask(self, message: str, context_id: str, identity: Identity | None = None) -> str:
-        answer = ""
+    async def ask(
+        self, message: str, context_id: str, identity: Identity | None = None
+    ) -> AgentAnswer:
+        """The final answer and its provenance record (None from an agent that sends none)."""
+        answer = AgentAnswer("")
         async for event in self.stream(message, context_id, identity):
             if event.kind == "answer":
-                answer = event.text
+                answer = AgentAnswer(event.text, event.provenance)
         return answer
 
 
